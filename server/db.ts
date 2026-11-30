@@ -1,0 +1,916 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
+
+const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
+
+let dbUrl = tursoUrl;
+if (!dbUrl) {
+  const dataDir = path.resolve(process.cwd(), 'data');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  dbUrl = `file:${path.join(dataDir, 'edumanage.db')}`;
+}
+
+export const isRemoteTurso = Boolean(tursoUrl) && !tursoUrl.startsWith('file:');
+
+export const db: Client = createClient({
+  url: dbUrl,
+  authToken: tursoAuthToken || undefined,
+});
+
+export interface SqlExecutor {
+  execute: (stmt: { sql: string; args?: InArgs } | string) => Promise<{
+    rows: Array<Record<string, unknown>>;
+    lastInsertRowid: bigint | undefined;
+    rowsAffected: number;
+  }>;
+}
+
+export async function queryOne<T = Record<string, unknown>>(
+  sql: string,
+  args: InArgs = [],
+  executor: SqlExecutor = db
+): Promise<T | undefined> {
+  const result = await executor.execute({ sql, args });
+  return result.rows[0] as T | undefined;
+}
+
+export async function queryAll<T = Record<string, unknown>>(
+  sql: string,
+  args: InArgs = [],
+  executor: SqlExecutor = db
+): Promise<T[]> {
+  const result = await executor.execute({ sql, args });
+  return result.rows as T[];
+}
+
+export async function execSql(
+  sql: string,
+  args: InArgs = [],
+  executor: SqlExecutor = db
+): Promise<{ lastInsertRowid: number; rowsAffected: number }> {
+  const result = await executor.execute({ sql, args });
+  return {
+    lastInsertRowid: result.lastInsertRowid !== undefined ? Number(result.lastInsertRowid) : 0,
+    rowsAffected: result.rowsAffected,
+  };
+}
+
+export async function withTransaction<T>(fn: (tx: Transaction) => Promise<T>): Promise<T> {
+  const tx = await db.transaction('write');
+  try {
+    await tx.execute('PRAGMA foreign_keys = ON');
+    const result = await fn(tx);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    try {
+      await tx.rollback();
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  } finally {
+    tx.close();
+  }
+}
+
+export const DEFAULT_GRADING_SCALE = [
+  { grade: 'A+', minPercent: 80, maxPercent: 100, gpa: 5.0 },
+  { grade: 'A', minPercent: 70, maxPercent: 79.99, gpa: 4.0 },
+  { grade: 'A-', minPercent: 60, maxPercent: 69.99, gpa: 3.5 },
+  { grade: 'B', minPercent: 50, maxPercent: 59.99, gpa: 3.0 },
+  { grade: 'C', minPercent: 40, maxPercent: 49.99, gpa: 2.0 },
+  { grade: 'D', minPercent: 33, maxPercent: 39.99, gpa: 1.0 },
+  { grade: 'F', minPercent: 0, maxPercent: 32.99, gpa: 0.0 },
+];
+
+export const DEFAULT_FIELD_PERMISSIONS = {
+  teacherViewGuardianPhone: false,
+  teacherViewStudentAddress: true,
+  accountantViewGuardianPhone: true,
+  accountantViewStudentAddress: false,
+};
+
+async function ensureColumn(table: string, column: string, definition: string): Promise<void> {
+  const cols = await queryAll<{ name: string }>(`PRAGMA table_info(${table})`);
+  if (!cols.some((c) => c.name === column)) {
+    await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+async function migrateRolesConstraintIfNeeded(): Promise<void> {
+  const tbl = await queryOne<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'roles'"
+  );
+  if (tbl && tbl.sql && !tbl.sql.includes('org_owner')) {
+    await db.execute('PRAGMA foreign_keys = OFF');
+    await db.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS roles_v4 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT ''
+      );
+      INSERT OR IGNORE INTO roles_v4 (id, name, display_name, description)
+      SELECT id, name, display_name, description FROM roles;
+      DROP TABLE roles;
+      ALTER TABLE roles_v4 RENAME TO roles;
+    `);
+    await db.execute('PRAGMA foreign_keys = ON');
+  }
+}
+
+async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
+  const gwTbl = await queryOne<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'payment_gateway_configs'"
+  );
+  if (gwTbl && gwTbl.sql && !gwTbl.sql.includes('other_mfs')) {
+    await db.execute('PRAGMA foreign_keys = OFF');
+    await db.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS payment_gateway_configs_v5 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('bkash', 'nagad', 'rocket', 'upay', 'sslcommerz', 'other_mfs')),
+        custom_provider_name TEXT DEFAULT '',
+        merchant_name TEXT DEFAULT '',
+        merchant_id TEXT DEFAULT '',
+        account_number TEXT DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'sandbox' CHECK (mode IN ('sandbox', 'live')),
+        status TEXT NOT NULL DEFAULT 'inactive' CHECK (status IN ('active', 'inactive')),
+        notes TEXT DEFAULT '',
+        has_credentials INTEGER NOT NULL DEFAULT 0,
+        encrypted_credentials TEXT DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, provider)
+      );
+      INSERT OR IGNORE INTO payment_gateway_configs_v5 (
+        id, organization_id, provider, merchant_name, merchant_id, mode, status, has_credentials, encrypted_credentials, updated_at
+      )
+      SELECT id, organization_id, provider, merchant_name, merchant_id, mode, status, has_credentials, encrypted_credentials, updated_at
+      FROM payment_gateway_configs;
+      DROP TABLE payment_gateway_configs;
+      ALTER TABLE payment_gateway_configs_v5 RENAME TO payment_gateway_configs;
+    `);
+    await db.execute('PRAGMA foreign_keys = ON');
+  }
+
+  const txnTbl = await queryOne<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'payment_transactions'"
+  );
+  if (txnTbl && txnTbl.sql && !txnTbl.sql.includes('bank_transfer')) {
+    await db.execute('PRAGMA foreign_keys = OFF');
+    await db.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS payment_transactions_v5 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        internal_txn_id TEXT NOT NULL UNIQUE,
+        gateway_txn_id TEXT DEFAULT '',
+        invoice_number TEXT NOT NULL UNIQUE,
+        payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'bkash', 'nagad', 'rocket', 'upay', 'sslcommerz', 'bank_transfer', 'other_mfs')),
+        bank_account_id INTEGER DEFAULT NULL,
+        total_amount REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('pending', 'paid', 'failed', 'verified', 'refunded')),
+        collected_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        notes TEXT DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT OR IGNORE INTO payment_transactions_v5 (
+        id, organization_id, student_user_id, internal_txn_id, gateway_txn_id, invoice_number,
+        payment_method, total_amount, status, collected_by_user_id, notes, created_at
+      )
+      SELECT id, organization_id, student_user_id, internal_txn_id, gateway_txn_id, invoice_number,
+             payment_method, total_amount, status, collected_by_user_id, notes, created_at
+      FROM payment_transactions;
+      DROP TABLE payment_transactions;
+      ALTER TABLE payment_transactions_v5 RENAME TO payment_transactions;
+      CREATE INDEX IF NOT EXISTS idx_txns_org_student ON payment_transactions(organization_id, student_user_id);
+    `);
+    await db.execute('PRAGMA foreign_keys = ON');
+  }
+}
+
+let initPromise: Promise<void> | null = null;
+
+export async function initializeDatabase(): Promise<void> {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    await db.execute('PRAGMA foreign_keys = ON');
+    if (!isRemoteTurso) {
+      await db.execute('PRAGMA journal_mode = WAL');
+    }
+
+    await db.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS organizations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        code TEXT NOT NULL UNIQUE,
+        email TEXT NOT NULL,
+        phone TEXT DEFAULT '',
+        address TEXT DEFAULT '',
+        institution_type TEXT NOT NULL DEFAULT 'school',
+        logo_url TEXT DEFAULT '',
+        brand_color TEXT NOT NULL DEFAULT '#1d4ed8',
+        website TEXT DEFAULT '',
+        timezone TEXT NOT NULL DEFAULT 'Asia/Dhaka',
+        currency TEXT NOT NULL DEFAULT 'BDT',
+        date_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD',
+        approval_status TEXT NOT NULL DEFAULT 'approved',
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_organizations_code ON organizations(code);
+      CREATE INDEX IF NOT EXISTS idx_organizations_status ON organizations(status);
+
+      CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+        full_name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+        email_verified INTEGER NOT NULL DEFAULT 1,
+        pending_email TEXT DEFAULT NULL,
+        email_verify_code TEXT DEFAULT NULL,
+        email_verify_expires_at TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+      CREATE INDEX IF NOT EXISTS idx_users_org_id ON users(organization_id);
+
+      CREATE TABLE IF NOT EXISTS roles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS user_roles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+        assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (user_id, role_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_user_roles_user_id ON user_roles(user_id);
+      CREATE INDEX IF NOT EXISTS idx_user_roles_role_id ON user_roles(role_id);
+
+      CREATE TABLE IF NOT EXISTS subscription_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        monthly_price REAL NOT NULL DEFAULT 0,
+        yearly_price REAL NOT NULL DEFAULT 0,
+        max_users INTEGER NOT NULL DEFAULT 25,
+        max_students INTEGER NOT NULL DEFAULT 300,
+        max_teachers INTEGER NOT NULL DEFAULT 40,
+        duration_days INTEGER NOT NULL DEFAULT 30,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        plan_id INTEGER NOT NULL REFERENCES subscription_plans(id) ON DELETE RESTRICT,
+        status TEXT NOT NULL DEFAULT 'trial' CHECK (status IN ('active', 'trial', 'expired', 'inactive', 'cancelled')),
+        start_date TEXT NOT NULL,
+        expiry_date TEXT NOT NULL,
+        is_current INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_org_id ON subscriptions(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
+
+      CREATE TABLE IF NOT EXISTS institution_settings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL UNIQUE REFERENCES organizations(id) ON DELETE CASCADE,
+        grading_scale_json TEXT NOT NULL,
+        passing_percentage REAL NOT NULL DEFAULT 33,
+        enable_merit_rank INTEGER NOT NULL DEFAULT 1,
+        field_permissions_json TEXT NOT NULL,
+        payment_mode TEXT NOT NULL DEFAULT 'flexible',
+        allow_online_payments INTEGER NOT NULL DEFAULT 1,
+        allow_bank_transfers INTEGER NOT NULL DEFAULT 1,
+        finance_notes TEXT DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS academic_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'active', 'closed')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, name)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sessions_org ON academic_sessions(organization_id);
+
+      CREATE TABLE IF NOT EXISTS classes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        code TEXT NOT NULL,
+        grade_level TEXT NOT NULL DEFAULT '',
+        class_order INTEGER NOT NULL DEFAULT 1,
+        capacity INTEGER NOT NULL DEFAULT 60,
+        teacher_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        schedule TEXT NOT NULL DEFAULT '',
+        room TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, code)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_classes_org_id ON classes(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_classes_teacher_id ON classes(teacher_id);
+
+      CREATE TABLE IF NOT EXISTS sections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        capacity INTEGER NOT NULL DEFAULT 40,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, class_id, name)
+      );
+
+      CREATE TABLE IF NOT EXISTS subjects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        code TEXT NOT NULL,
+        default_full_marks REAL NOT NULL DEFAULT 100,
+        default_pass_marks REAL NOT NULL DEFAULT 33,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, code)
+      );
+
+      CREATE TABLE IF NOT EXISTS class_subjects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        session_id INTEGER REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        teacher_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        full_marks REAL NOT NULL DEFAULT 100,
+        pass_marks REAL NOT NULL DEFAULT 33,
+        weightage REAL NOT NULL DEFAULT 100,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, session_id, class_id, subject_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_class_subjects_teacher ON class_subjects(teacher_id);
+
+      CREATE TABLE IF NOT EXISTS teacher_profiles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        employee_code TEXT NOT NULL DEFAULT '',
+        designation TEXT NOT NULL DEFAULT 'Assistant Teacher',
+        department TEXT NOT NULL DEFAULT '',
+        qualification TEXT NOT NULL DEFAULT '',
+        mobile TEXT NOT NULL DEFAULT '',
+        address TEXT NOT NULL DEFAULT '',
+        hire_date TEXT NOT NULL DEFAULT (date('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_teacher_profiles_org_id ON teacher_profiles(organization_id);
+
+      CREATE TABLE IF NOT EXISTS student_profiles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        class_id INTEGER REFERENCES classes(id) ON DELETE SET NULL,
+        section_id INTEGER REFERENCES sections(id) ON DELETE SET NULL,
+        student_code TEXT NOT NULL DEFAULT '',
+        admission_number TEXT NOT NULL DEFAULT '',
+        roll_number TEXT NOT NULL DEFAULT '',
+        date_of_birth TEXT DEFAULT '',
+        gender TEXT DEFAULT '',
+        blood_group TEXT DEFAULT '',
+        birth_reg_no TEXT DEFAULT '',
+        father_name TEXT DEFAULT '',
+        father_mobile TEXT DEFAULT '',
+        mother_name TEXT DEFAULT '',
+        mother_mobile TEXT DEFAULT '',
+        guardian_name TEXT NOT NULL DEFAULT '',
+        guardian_phone TEXT NOT NULL DEFAULT '',
+        guardian_email TEXT DEFAULT '',
+        guardian_relation TEXT DEFAULT 'Father',
+        present_address TEXT DEFAULT '',
+        permanent_address TEXT DEFAULT '',
+        emergency_contact TEXT DEFAULT '',
+        previous_institution TEXT DEFAULT '',
+        enrollment_date TEXT NOT NULL DEFAULT (date('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_student_profiles_org_id ON student_profiles(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_student_profiles_class_id ON student_profiles(class_id);
+      CREATE INDEX IF NOT EXISTS idx_student_profiles_code ON student_profiles(student_code);
+
+      CREATE TABLE IF NOT EXISTS student_enrollments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+        section_id INTEGER REFERENCES sections(id) ON DELETE SET NULL,
+        roll_number TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'promoted', 'repeated', 'completed', 'transferred', 'withdrawn', 'graduated')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, student_user_id, session_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_enrollments_org_session ON student_enrollments(organization_id, session_id);
+
+      CREATE TABLE IF NOT EXISTS guardian_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        guardian_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        relationship TEXT NOT NULL DEFAULT 'Parent',
+        can_view_results INTEGER NOT NULL DEFAULT 1,
+        can_view_payments INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, guardian_user_id, student_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS examinations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'final',
+        start_date TEXT DEFAULT '',
+        end_date TEXT DEFAULT '',
+        result_publish_date TEXT DEFAULT '',
+        weightage REAL NOT NULL DEFAULT 100,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+        approval_status TEXT NOT NULL DEFAULT 'draft' CHECK (approval_status IN ('draft', 'submitted', 'reviewed', 'approved', 'published')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_exams_org_session ON examinations(organization_id, session_id);
+
+      CREATE TABLE IF NOT EXISTS examination_subjects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        examination_id INTEGER NOT NULL REFERENCES examinations(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        full_marks REAL NOT NULL DEFAULT 100,
+        pass_marks REAL NOT NULL DEFAULT 33,
+        exam_date TEXT DEFAULT '',
+        UNIQUE (examination_id, subject_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS marks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        examination_id INTEGER NOT NULL REFERENCES examinations(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        obtained_marks REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'submitted', 'reviewed', 'approved', 'published')),
+        entered_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (examination_id, subject_id, student_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        examination_id INTEGER NOT NULL REFERENCES examinations(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        total_obtained REAL NOT NULL DEFAULT 0,
+        total_full REAL NOT NULL DEFAULT 0,
+        percentage REAL NOT NULL DEFAULT 0,
+        gpa REAL NOT NULL DEFAULT 0,
+        grade TEXT NOT NULL DEFAULT 'F',
+        pass_fail TEXT NOT NULL DEFAULT 'Fail',
+        merit_rank INTEGER DEFAULT NULL,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'published')),
+        published_at TEXT DEFAULT NULL,
+        UNIQUE (examination_id, student_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS result_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        examination_id INTEGER NOT NULL REFERENCES examinations(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        previous_marks REAL NOT NULL,
+        new_marks REAL NOT NULL,
+        reason TEXT NOT NULL,
+        revised_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS promotion_batches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        from_session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        to_session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        from_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+        to_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+        processed_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        total_promoted INTEGER NOT NULL DEFAULT 0,
+        total_repeated INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'reversed')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS promotion_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        batch_id INTEGER NOT NULL REFERENCES promotion_batches(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        from_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+        to_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+        decision TEXT NOT NULL DEFAULT 'promoted',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS assignments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        teacher_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        assignment_date TEXT NOT NULL,
+        deadline TEXT NOT NULL,
+        total_marks REAL NOT NULL DEFAULT 10,
+        attachment_name TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS assignment_submissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        submission_text TEXT NOT NULL DEFAULT '',
+        attachment_name TEXT DEFAULT '',
+        submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+        obtained_marks REAL DEFAULT NULL,
+        feedback TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'late', 'reviewed', 'returned')),
+        UNIQUE (assignment_id, student_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS fee_purposes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        code TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        frequency TEXT NOT NULL DEFAULT 'monthly',
+        is_mandatory INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, code)
+      );
+
+      CREATE TABLE IF NOT EXISTS fee_structures (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        fee_purpose_id INTEGER NOT NULL REFERENCES fee_purposes(id) ON DELETE CASCADE,
+        amount REAL NOT NULL DEFAULT 0,
+        due_date TEXT DEFAULT '',
+        late_fee REAL NOT NULL DEFAULT 0,
+        UNIQUE (organization_id, session_id, class_id, fee_purpose_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS student_fee_dues (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        fee_purpose_id INTEGER NOT NULL REFERENCES fee_purposes(id) ON DELETE CASCADE,
+        billing_period TEXT NOT NULL,
+        amount REAL NOT NULL DEFAULT 0,
+        discount_amount REAL NOT NULL DEFAULT 0,
+        late_fee REAL NOT NULL DEFAULT 0,
+        paid_amount REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'due' CHECK (status IN ('due', 'partial', 'paid', 'waived')),
+        due_date TEXT DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, student_user_id, fee_purpose_id, billing_period)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_dues_org_student ON student_fee_dues(organization_id, student_user_id);
+
+      CREATE TABLE IF NOT EXISTS payment_transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        internal_txn_id TEXT NOT NULL UNIQUE,
+        gateway_txn_id TEXT DEFAULT '',
+        invoice_number TEXT NOT NULL UNIQUE,
+        payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'bkash', 'nagad', 'rocket', 'upay', 'sslcommerz', 'bank_transfer', 'other_mfs')),
+        bank_account_id INTEGER DEFAULT NULL,
+        total_amount REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('pending', 'paid', 'failed', 'verified', 'refunded')),
+        collected_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        notes TEXT DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_txns_org_student ON payment_transactions(organization_id, student_user_id);
+
+      CREATE TABLE IF NOT EXISTS payment_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        transaction_id INTEGER NOT NULL REFERENCES payment_transactions(id) ON DELETE CASCADE,
+        fee_due_id INTEGER NOT NULL REFERENCES student_fee_dues(id) ON DELETE CASCADE,
+        amount REAL NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS payment_gateway_configs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('bkash', 'nagad', 'rocket', 'upay', 'sslcommerz', 'other_mfs')),
+        custom_provider_name TEXT DEFAULT '',
+        merchant_name TEXT DEFAULT '',
+        merchant_id TEXT DEFAULT '',
+        account_number TEXT DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'sandbox' CHECK (mode IN ('sandbox', 'live')),
+        status TEXT NOT NULL DEFAULT 'inactive' CHECK (status IN ('active', 'inactive')),
+        notes TEXT DEFAULT '',
+        has_credentials INTEGER NOT NULL DEFAULT 0,
+        encrypted_credentials TEXT DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, provider)
+      );
+
+      CREATE TABLE IF NOT EXISTS bank_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        bank_name TEXT NOT NULL,
+        branch_name TEXT DEFAULT '',
+        account_title TEXT NOT NULL,
+        account_number TEXT NOT NULL,
+        routing_number TEXT DEFAULT '',
+        swift_code TEXT DEFAULT '',
+        iban TEXT DEFAULT '',
+        notes TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_bank_accounts_org ON bank_accounts(organization_id);
+
+      CREATE TABLE IF NOT EXISTS notices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        notice_type TEXT NOT NULL DEFAULT 'general',
+        target_audience TEXT NOT NULL DEFAULT 'all',
+        target_class_id INTEGER REFERENCES classes(id) ON DELETE SET NULL,
+        published_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS activity_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+        actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        action TEXT NOT NULL,
+        module TEXT NOT NULL,
+        details TEXT DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_activity_org ON activity_logs(organization_id);
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        module TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        entity_label TEXT DEFAULT '',
+        field_name TEXT NOT NULL,
+        previous_value TEXT DEFAULT '',
+        new_value TEXT DEFAULT '',
+        reason TEXT DEFAULT '',
+        correlation_id TEXT DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_audit_org_entity ON audit_logs(organization_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_audit_org_actor ON audit_logs(organization_id, actor_user_id);
+
+      CREATE TABLE IF NOT EXISTS role_permissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        role_name TEXT NOT NULL,
+        permissions_json TEXT NOT NULL,
+        UNIQUE (organization_id, role_name)
+      );
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        remember INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
+      CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+
+      CREATE TABLE IF NOT EXISTS ui_customizations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK (scope IN ('global', 'institute')),
+        organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+        scope_key TEXT NOT NULL UNIQUE,
+        theme_json TEXT NOT NULL DEFAULT '{}',
+        text_overrides_json TEXT NOT NULL DEFAULT '{}',
+        updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ui_custom_scope_org ON ui_customizations(scope, organization_id);
+
+      CREATE TABLE IF NOT EXISTS ui_customization_permissions (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        can_customize_ui INTEGER NOT NULL DEFAULT 0,
+        granted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ui_perm_org ON ui_customization_permissions(organization_id);
+    `);
+
+    // Safe additive column migrations for pre-existing Phase 1 tables in Turso
+    await migrateRolesConstraintIfNeeded();
+    await migrateFlexiblePaymentsIfNeeded();
+
+    await ensureColumn('institution_settings', 'payment_mode', "TEXT NOT NULL DEFAULT 'flexible'");
+    await ensureColumn('institution_settings', 'allow_online_payments', 'INTEGER NOT NULL DEFAULT 1');
+    await ensureColumn('institution_settings', 'allow_bank_transfers', 'INTEGER NOT NULL DEFAULT 1');
+    await ensureColumn('institution_settings', 'finance_notes', "TEXT DEFAULT ''");
+
+    await ensureColumn('payment_gateway_configs', 'custom_provider_name', "TEXT DEFAULT ''");
+    await ensureColumn('payment_gateway_configs', 'account_number', "TEXT DEFAULT ''");
+    await ensureColumn('payment_gateway_configs', 'notes', "TEXT DEFAULT ''");
+    await ensureColumn('payment_transactions', 'bank_account_id', 'INTEGER DEFAULT NULL');
+
+    await ensureColumn('organizations', 'institution_type', "TEXT NOT NULL DEFAULT 'school'");
+    await ensureColumn('organizations', 'logo_url', "TEXT DEFAULT ''");
+    await ensureColumn('organizations', 'brand_color', "TEXT NOT NULL DEFAULT '#1d4ed8'");
+    await ensureColumn('organizations', 'website', "TEXT DEFAULT ''");
+    await ensureColumn('organizations', 'timezone', "TEXT NOT NULL DEFAULT 'Asia/Dhaka'");
+    await ensureColumn('organizations', 'currency', "TEXT NOT NULL DEFAULT 'BDT'");
+    await ensureColumn('organizations', 'date_format', "TEXT NOT NULL DEFAULT 'YYYY-MM-DD'");
+    await ensureColumn('organizations', 'approval_status', "TEXT NOT NULL DEFAULT 'approved'");
+
+    await ensureColumn('subscription_plans', 'yearly_price', 'REAL NOT NULL DEFAULT 0');
+    await ensureColumn('subscription_plans', 'max_students', 'INTEGER NOT NULL DEFAULT 300');
+    await ensureColumn('subscription_plans', 'max_teachers', 'INTEGER NOT NULL DEFAULT 40');
+
+    await ensureColumn('classes', 'class_order', 'INTEGER NOT NULL DEFAULT 1');
+    await ensureColumn('classes', 'capacity', 'INTEGER NOT NULL DEFAULT 60');
+
+    await ensureColumn('teacher_profiles', 'designation', "TEXT NOT NULL DEFAULT 'Assistant Teacher'");
+    await ensureColumn('teacher_profiles', 'mobile', "TEXT NOT NULL DEFAULT ''");
+    await ensureColumn('teacher_profiles', 'address', "TEXT NOT NULL DEFAULT ''");
+
+    await ensureColumn('student_profiles', 'section_id', 'INTEGER REFERENCES sections(id) ON DELETE SET NULL');
+    await ensureColumn('student_profiles', 'admission_number', "TEXT NOT NULL DEFAULT ''");
+    await ensureColumn('student_profiles', 'roll_number', "TEXT NOT NULL DEFAULT ''");
+    await ensureColumn('student_profiles', 'date_of_birth', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'gender', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'blood_group', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'birth_reg_no', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'father_name', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'father_mobile', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'mother_name', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'mother_mobile', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'guardian_email', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'guardian_relation', "TEXT DEFAULT 'Father'");
+    await ensureColumn('student_profiles', 'present_address', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'permanent_address', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'emergency_contact', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'previous_institution', "TEXT DEFAULT ''");
+
+    await seedReferenceData();
+  })();
+
+  try {
+    await initPromise;
+  } catch (err) {
+    initPromise = null;
+    throw err;
+  }
+}
+
+async function seedReferenceData(): Promise<void> {
+  await db.batch(
+    [
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['super_admin', 'Super Admin', 'Full platform-wide administration across all institutions and plans.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['org_owner', 'Institution Owner', 'Institution ownership and overall administration.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['org_admin', 'Administrator', 'General institution management across academics, users, and governance.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['academic_admin', 'Academic Admin', 'Manages academic sessions, classes, subjects, exams, results, and promotions.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['accountant', 'Accountant', 'Manages fees, monthly dues, cash/online payments, invoices, and reports.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['teacher', 'Teacher', 'Manages assigned classes, subjects, marks entry, and assignments.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['student', 'Student', 'Views academic profile, published results, assignments, and fee payments.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['guardian', 'Guardian', 'Monitors linked children academic progress, results, and fee payments.'],
+      },
+    ],
+    'write'
+  );
+
+  const planCountRow = await queryOne<{ count: number }>('SELECT COUNT(*) as count FROM subscription_plans');
+  if (!planCountRow || Number(planCountRow.count) === 0) {
+    await db.batch(
+      [
+        {
+          sql: 'INSERT INTO subscription_plans (name, description, monthly_price, yearly_price, max_users, max_students, max_teachers, duration_days, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: ['Trial', '14-day evaluation plan for newly registered schools, colleges & madrasas', 0, 0, 150, 120, 20, 14, 'active'],
+        },
+        {
+          sql: 'INSERT INTO subscription_plans (name, description, monthly_price, yearly_price, max_users, max_students, max_teachers, duration_days, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: ['Basic', 'Core plan for schools & madrasas up to 400 students', 1500, 15000, 500, 400, 40, 30, 'active'],
+        },
+        {
+          sql: 'INSERT INTO subscription_plans (name, description, monthly_price, yearly_price, max_users, max_students, max_teachers, duration_days, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: ['Standard', 'Full academic, examination & payment workflows up to 1,000 students', 3500, 35000, 1200, 1000, 80, 30, 'active'],
+        },
+        {
+          sql: 'INSERT INTO subscription_plans (name, description, monthly_price, yearly_price, max_users, max_students, max_teachers, duration_days, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: ['Premium', 'Unlimited multi-department capacity with annual billing', 6500, 65000, 5000, 4000, 300, 365, 'active'],
+        },
+      ],
+      'write'
+    );
+  }
+}
+
+export async function ensureInstitutionDefaults(organizationId: number, executor?: SqlExecutor): Promise<void> {
+  await execSql(
+    `INSERT OR IGNORE INTO institution_settings (organization_id, grading_scale_json, passing_percentage, enable_merit_rank, field_permissions_json)
+     VALUES (?, ?, 33, 1, ?)`,
+    [
+      organizationId,
+      JSON.stringify(DEFAULT_GRADING_SCALE),
+      JSON.stringify(DEFAULT_FIELD_PERMISSIONS),
+    ],
+    executor
+  );
+}

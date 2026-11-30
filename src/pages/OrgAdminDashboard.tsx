@@ -1,0 +1,454 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Award,
+  Banknote,
+  BookOpen,
+  Calendar,
+  ClipboardList,
+  CreditCard,
+  GraduationCap,
+  Layers,
+  LayoutDashboard,
+  Link2,
+  Palette,
+  Shield,
+  Users,
+} from 'lucide-react';
+import { UiCustomizationSettings } from '../components/customization/UiCustomizationSettings.tsx';
+import { AcademicManagement } from '../components/institution/AcademicManagement.tsx';
+import { AssignmentsModule } from '../components/institution/AssignmentsModule.tsx';
+import { ExaminationModule } from '../components/institution/ExaminationModule.tsx';
+import { FinanceModule } from '../components/institution/FinanceModule.tsx';
+import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
+import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
+import { DataTable } from '../components/ui/DataTable.tsx';
+import { StatusText } from '../components/ui/StatusText.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
+import { useUiConfig } from '../context/ThemeUiContext.tsx';
+import { ApiError, apiFetch } from '../lib/api.ts';
+import type {
+  AcademicSessionRecord,
+  OrganizationRecord,
+  PlatformUserRecord,
+  SubscriptionRecord,
+} from '../types/index.ts';
+import { ProfilePage } from './ProfilePage.tsx';
+
+function formatBDT(amount: number): string {
+  return `৳${Number(amount || 0).toLocaleString('en-BD', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function OrgAdminDashboard() {
+  const { user, addToast } = useAuth();
+  const { t, logoUrl } = useUiConfig();
+  const role = user?.primaryRole || 'org_admin';
+  const isAdmin = role === 'org_owner' || role === 'org_admin';
+  const isAcademicAdmin = role === 'academic_admin';
+  const isAccountant = role === 'accountant';
+  const canAcademicAdminCustomize = isAcademicAdmin && Boolean(user?.canCustomizeUi);
+
+  const navItems: NavItem[] = useMemo(() => {
+    const items: NavItem[] = [{ id: 'overview', label: t('nav.overview', 'Overview'), icon: LayoutDashboard }];
+    if (isAdmin || isAcademicAdmin) {
+      items.push(
+        { id: 'sessions', label: t('nav.sessions', 'Academic Sessions'), icon: Calendar },
+        { id: 'classes', label: t('nav.classes', 'Classes & Sections'), icon: Layers },
+        { id: 'subjects', label: t('nav.subjects', 'Subjects & Teachers'), icon: BookOpen },
+        { id: 'users', label: t('nav.users', 'Admissions & Staff'), icon: Users },
+        { id: 'guardians', label: t('nav.guardians', 'Guardian Links'), icon: Link2 },
+        { id: 'exams', label: t('nav.exams', 'Exams & Promotions'), icon: Award },
+        { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList }
+      );
+    }
+    if (isAdmin || isAccountant) {
+      items.push({ id: 'finance', label: t('nav.finance', 'Accounts & Fees'), icon: Banknote });
+    }
+    items.push({
+      id: 'governance',
+      label: isAccountant ? t('nav.noticesOnly', 'Notices') : t('nav.governance', 'Notices & Audit'),
+      icon: Shield,
+    });
+    if (isAdmin) {
+      items.push({ id: 'subscription', label: t('nav.subscription', 'Subscription'), icon: CreditCard });
+    }
+    if (canAcademicAdminCustomize) {
+      items.push({ id: 'ui-customization', label: t('nav.uiCustomization', 'UI Customization'), icon: Palette });
+    }
+    return items;
+  }, [isAdmin, isAcademicAdmin, isAccountant, canAcademicAdminCustomize, t]);
+
+  const [activeTab, setActiveTab] = useState(isAccountant ? 'finance' : 'overview');
+  const [loading, setLoading] = useState(true);
+
+  const [organization, setOrganization] = useState<OrganizationRecord | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
+  const [activeSession, setActiveSession] = useState<AcademicSessionRecord | null>(null);
+  const [recentUsers, setRecentUsers] = useState<PlatformUserRecord[]>([]);
+  const [stats, setStats] = useState({
+    totalUsers: 0,
+    totalTeachers: 0,
+    totalStudents: 0,
+    totalGuardians: 0,
+    totalClasses: 0,
+    pendingResultApprovals: 0,
+    totalPendingDues: 0,
+  });
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiFetch<{
+        organization: OrganizationRecord;
+        subscription: SubscriptionRecord | null;
+        activeSession: AcademicSessionRecord | null;
+        stats: typeof stats;
+        recentUsers: PlatformUserRecord[];
+      }>('/api/org/overview');
+      setOrganization(res.organization);
+      setSubscription(res.subscription);
+      setActiveSession(res.activeSession);
+      setStats(res.stats);
+      setRecentUsers(res.recentUsers || []);
+    } catch (err) {
+      addToast('error', 'Failed to load institution overview', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setLoading(false);
+    }
+  }, [addToast]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  const seatLimit = subscription?.max_users ?? 0;
+  const seatPercent = seatLimit > 0 ? Math.min(100, Math.round((stats.totalUsers / seatLimit) * 100)) : 0;
+
+  const breadcrumbSection =
+    role === 'org_owner'
+      ? 'Institution Owner'
+      : role === 'academic_admin'
+        ? 'Academic Admin'
+        : role === 'accountant'
+          ? 'Accounts & Finance'
+          : 'Institution Admin';
+
+  const breadcrumbCurrent =
+    activeTab === 'profile'
+      ? 'Personal Profile'
+      : navItems.find((i) => i.id === activeTab)?.label || 'Overview';
+
+  return (
+    <DashboardLayout
+      navItems={navItems}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+      breadcrumbSection={breadcrumbSection}
+      breadcrumbCurrent={breadcrumbCurrent}
+    >
+      {activeTab === 'profile' ? (
+        <ProfilePage />
+      ) : activeTab === 'sessions' ||
+        activeTab === 'classes' ||
+        activeTab === 'subjects' ||
+        activeTab === 'users' ||
+        activeTab === 'guardians' ? (
+        <AcademicManagement section={activeTab} />
+      ) : activeTab === 'exams' ? (
+        <ExaminationModule />
+      ) : activeTab === 'assignments' ? (
+        <AssignmentsModule />
+      ) : activeTab === 'finance' ? (
+        <FinanceModule mode="admin" />
+      ) : activeTab === 'governance' ? (
+        <GovernanceModule initialTab="notices" noticesOnly={isAccountant} />
+      ) : activeTab === 'ui-customization' && canAcademicAdminCustomize ? (
+        <UiCustomizationSettings mode="academic_admin" />
+      ) : activeTab === 'subscription' ? (
+        <div className="space-y-6 max-w-4xl">
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-900">Subscription Plan</h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Current billing plan, user seat allocation, and renewal dates for {organization?.name}.
+            </p>
+          </div>
+
+          {loading ? (
+            <div className="h-52 bg-white border border-slate-200 rounded-lg animate-pulse" />
+          ) : !subscription ? (
+            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
+              <p className="text-sm font-medium text-slate-900">No subscription assigned</p>
+              <p className="text-xs text-slate-500 mt-1">Contact the platform administrator to activate a plan.</p>
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Current Plan</p>
+                  <h2 className="text-2xl font-semibold text-slate-900 mt-0.5">{subscription.plan_name}</h2>
+                  {subscription.plan_description && (
+                    <p className="text-xs text-slate-500 mt-1">{subscription.plan_description}</p>
+                  )}
+                </div>
+                <div className="text-left sm:text-right">
+                  <StatusText status={subscription.status || subscription.subscription_status} />
+                  <p className="text-lg font-semibold font-mono text-slate-900 tabular-nums mt-1">
+                    {formatBDT(Number(subscription.monthly_price ?? 0))}{' '}
+                    <span className="text-xs font-sans font-normal text-slate-500">/ month</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 text-sm">
+                <div>
+                  <p className="text-xs text-slate-500">Subscription Start Date</p>
+                  <p className="font-mono tabular-nums text-slate-900 font-medium mt-1">
+                    {subscription.start_date || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Subscription Expiry Date</p>
+                  <p className="font-mono tabular-nums text-slate-900 font-medium mt-1">
+                    {subscription.expiry_date || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Maximum User Limit</p>
+                  <p className="font-mono tabular-nums text-slate-900 font-medium mt-1">
+                    {stats.totalUsers} / {subscription.max_users} users
+                  </p>
+                </div>
+              </div>
+
+              <div className="pt-2">
+                <div className="flex items-center justify-between text-xs text-slate-600 mb-1.5">
+                  <span>Seat Utilization</span>
+                  <span className="tabular-nums font-medium">{seatPercent}% used</span>
+                </div>
+                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      seatPercent >= 90 ? 'bg-red-600' : seatPercent >= 70 ? 'bg-amber-500' : 'bg-blue-700'
+                    }`}
+                    style={{ width: `${seatPercent}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              {(organization?.logo_url || logoUrl) && (
+                <img
+                  src={organization?.logo_url || logoUrl}
+                  alt={organization?.name || 'Institute Logo'}
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+                />
+              )}
+              <div className="min-w-0">
+                <h1 className="text-2xl font-semibold text-slate-900 truncate">
+                  {organization?.name || 'Institution Dashboard'}
+                </h1>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
+                  <span className="font-mono">{organization?.code}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="capitalize">{organization?.institution_type || 'school'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{organization?.email}</span>
+                  {activeSession && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-emerald-700">Active Session: {activeSession.name}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('governance')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>{t('dashboard.settingsShortcut', 'Institution Settings & Privacy')}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>{t('dashboard.statStudents', 'Students & Guardians')}</span>
+                <GraduationCap className="w-4 h-4 text-slate-400" />
+              </div>
+              <p className="text-3xl font-semibold text-slate-900 tabular-nums mt-2">
+                {loading ? '—' : stats.totalStudents}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {stats.totalGuardians} linked guardian accounts
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>{t('dashboard.statFaculty', 'Faculty & Classes')}</span>
+                <BookOpen className="w-4 h-4 text-slate-400" />
+              </div>
+              <p className="text-3xl font-semibold text-slate-900 tabular-nums mt-2">
+                {loading ? '—' : stats.totalTeachers}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {stats.totalClasses} classes · {stats.totalUsers} total accounts
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>{t('dashboard.statPendingResults', 'Pending Result Approvals')}</span>
+                <Award className="w-4 h-4 text-slate-400" />
+              </div>
+              <p className="text-3xl font-semibold text-amber-700 tabular-nums mt-2">
+                {loading ? '—' : stats.pendingResultApprovals}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">Submitted or awaiting publication</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>{t('dashboard.statPendingDues', 'Pending Fee Dues')}</span>
+                <Banknote className="w-4 h-4 text-slate-400" />
+              </div>
+              <p className="text-2xl font-semibold font-mono text-slate-900 tabular-nums mt-2">
+                {loading ? '—' : formatBDT(stats.totalPendingDues)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">Unpaid & partial student balances</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-xs font-medium text-slate-500">Active Subscription</p>
+                  <h2 className="text-lg font-semibold text-slate-900 mt-0.5">
+                    {subscription ? `${subscription.plan_name} Plan` : 'No Plan Assigned'}
+                  </h2>
+                </div>
+                <StatusText status={subscription?.status || subscription?.subscription_status} />
+              </div>
+              <div className="grid grid-cols-3 gap-4 mt-5 pt-4 border-t border-slate-100 text-xs">
+                <div>
+                  <p className="text-slate-500">Start Date</p>
+                  <p className="font-mono tabular-nums font-medium text-slate-900 mt-0.5">
+                    {subscription?.start_date || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Expiry Date</p>
+                  <p className="font-mono tabular-nums font-medium text-slate-900 mt-0.5">
+                    {subscription?.expiry_date || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">User Quota</p>
+                  <p className="font-mono tabular-nums font-medium text-slate-900 mt-0.5">
+                    {stats.totalUsers} / {subscription?.max_users ?? 0}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {t('dashboard.quickWorkflowsTitle', 'Quick Workflows')}
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Jump straight into admissions, examinations, or fee collection.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 mt-4">
+                {(isAdmin || isAcademicAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('users')}
+                    className="w-full px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors text-left"
+                  >
+                    Student Admissions & Staff Directory →
+                  </button>
+                )}
+                {(isAdmin || isAcademicAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('exams')}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left"
+                  >
+                    Examinations, Result Approval & Promotions →
+                  </button>
+                )}
+                {(isAdmin || isAccountant) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('finance')}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left"
+                  >
+                    Monthly Dues & Cash/Online Collection →
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h2 className="text-base font-semibold text-slate-900">
+              {t('dashboard.recentAccountsTitle', 'Recent Institution Accounts')}
+            </h2>
+            <DataTable
+              data={recentUsers}
+              columns={[
+                {
+                  key: 'name',
+                  header: 'Full Name',
+                  render: (r) => (
+                    <div>
+                      <p className="font-medium text-slate-900">{r.full_name}</p>
+                      <p className="text-xs text-slate-500">{r.email}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'role',
+                  header: 'Role',
+                  render: (r) => <span className="text-xs font-medium text-slate-700">{r.role_display}</span>,
+                },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  render: (r) => <StatusText status={r.status} />,
+                },
+                {
+                  key: 'created',
+                  header: 'Added',
+                  align: 'right',
+                  render: (r) => (
+                    <span className="font-mono text-xs tabular-nums text-slate-500">
+                      {r.created_at.slice(0, 10)}
+                    </span>
+                  ),
+                },
+              ]}
+              keyExtractor={(r) => r.id}
+              loading={loading}
+              emptyTitle="No users yet"
+              emptyDescription="Create staff, teachers, students, or guardians to populate your directory."
+            />
+          </div>
+        </div>
+      )}
+    </DashboardLayout>
+  );
+}

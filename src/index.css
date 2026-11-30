@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    color: #0f172a;
+    background-color: #f8fafc;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scoped dynamic branding & UI customization variables (applied to institute & sign-in scopes, isolated from Super Admin Panel) */
+[data-ui-themed="true"] {
+  background-color: var(--ui-bg, #f8fafc);
+  color: var(--ui-text, #0f172a);
+  font-size: var(--ui-font-base, 14.5px);
+}
+
+[data-ui-themed="true"] .bg-slate-50 {
+  background-color: var(--ui-bg, #f8fafc);
+}
+
+[data-ui-themed="true"] .bg-white {
+  background-color: var(--ui-surface, #ffffff);
+}
+
+[data-ui-themed="true"] .border-slate-200,
+[data-ui-themed="true"] .border-slate-300,
+[data-ui-themed="true"] .border-slate-100 {
+  border-color: var(--ui-border, #e2e8f0);
+}
+
+[data-ui-themed="true"] .text-slate-900,
+[data-ui-themed="true"] .text-slate-800 {
+  color: var(--ui-text, #0f172a);
+}
+
+[data-ui-themed="true"] .text-slate-500,
+[data-ui-themed="true"] .text-slate-400 {
+  color: var(--ui-muted, #64748b);
+}
+
+[data-ui-themed="true"] .hover\:bg-slate-50:hover,
+[data-ui-themed="true"] .hover\:bg-slate-100:hover {
+  background-color: var(--ui-hover-bg, #f1f5f9);
+}
+
+[data-ui-themed="true"] .bg-blue-700 {
+  background-color: var(--ui-btn-bg, #1d4ed8);
+  color: var(--ui-btn-text, #ffffff);
+}
+
+[data-ui-themed="true"] .hover\:bg-blue-800:hover {
+  background-color: var(--ui-btn-hover, #1e40af);
+}
+
+[data-ui-themed="true"] .bg-blue-50 {
+  background-color: var(--ui-selected-bg, #eff6ff);
+}
+
+[data-ui-themed="true"] .text-blue-800 {
+  color: var(--ui-selected-text, #1e40af);
+}
+
+[data-ui-themed="true"] .text-blue-700 {
+  color: var(--ui-btn-bg, #1d4ed8);
+}
+
+[data-ui-themed="true"] .bg-slate-100 {
+  background-color: var(--ui-btn-sec-bg, #f1f5f9);
+}
+
+[data-ui-themed="true"] .rounded-md {
+  border-radius: var(--ui-radius-md, 6px);
+}
+
+[data-ui-themed="true"] .rounded-lg {
+  border-radius: var(--ui-radius-lg, 8px);
+}

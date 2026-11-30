@@ -1,0 +1,152 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { apiFetch, setAuthToken } from '../lib/api.ts';
+import type { AuthUser, ToastItem } from '../types/index.ts';
+
+interface AuthContextValue {
+  user: AuthUser | null;
+  isBooting: boolean;
+  needsSuperAdminSetup: boolean;
+  toasts: ToastItem[];
+  addToast: (type: ToastItem['type'], title: string, message?: string) => void;
+  removeToast: (id: string) => void;
+  login: (email: string, password: string, remember: boolean) => Promise<AuthUser>;
+  setupSuperAdmin: (fullName: string, email: string, password: string) => Promise<AuthUser>;
+  logout: () => Promise<void>;
+  refreshUser: () => Promise<void>;
+  setUserDirect: (user: AuthUser) => void;
+}
+
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [isBooting, setIsBooting] = useState(true);
+  const [needsSuperAdminSetup, setNeedsSuperAdminSetup] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const removeToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const addToast = useCallback((type: ToastItem['type'], title: string, message?: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev, { id, type, title, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const refreshBootstrapStatus = useCallback(async () => {
+    try {
+      const status = await apiFetch<{ needsSuperAdminSetup: boolean }>('/api/auth/bootstrap-status');
+      setNeedsSuperAdminSetup(status.needsSuperAdminSetup);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const bootstrap = await apiFetch<{ needsSuperAdminSetup: boolean }>('/api/auth/bootstrap-status').catch(() => ({
+          needsSuperAdminSetup: false,
+        }));
+        if (!active) return;
+        setNeedsSuperAdminSetup(bootstrap.needsSuperAdminSetup);
+
+        try {
+          const me = await apiFetch<{ user: AuthUser; token?: string }>('/api/auth/me');
+          if (!active) return;
+          if (me.token) setAuthToken(me.token);
+          setUser(me.user);
+        } catch {
+          if (!active) return;
+          setAuthToken(null);
+          setUser(null);
+        }
+      } finally {
+        if (active) setIsBooting(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const login = useCallback(async (email: string, password: string, remember: boolean): Promise<AuthUser> => {
+    const data = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, remember }),
+    });
+    setAuthToken(data.token);
+    setUser(data.user);
+    return data.user;
+  }, []);
+
+  const setupSuperAdmin = useCallback(
+    async (fullName: string, email: string, password: string): Promise<AuthUser> => {
+      const data = await apiFetch<{ token: string; user: AuthUser; message: string }>('/api/auth/setup-super-admin', {
+        method: 'POST',
+        body: JSON.stringify({ fullName, email, password }),
+      });
+      setAuthToken(data.token);
+      setUser(data.user);
+      setNeedsSuperAdminSetup(false);
+      addToast('success', 'Platform initialized', 'Super Admin account created and signed in.');
+      return data.user;
+    },
+    [addToast]
+  );
+
+
+  const logout = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // clear client state regardless
+    }
+    setAuthToken(null);
+    setUser(null);
+    await refreshBootstrapStatus();
+    addToast('info', 'Signed out', 'Your session has been closed.');
+  }, [addToast, refreshBootstrapStatus]);
+
+  const refreshUser = useCallback(async () => {
+    const data = await apiFetch<{ user: AuthUser; token?: string }>('/api/auth/me');
+    if (data.token) setAuthToken(data.token);
+    setUser(data.user);
+  }, []);
+
+  const setUserDirect = useCallback((nextUser: AuthUser) => {
+    setUser(nextUser);
+  }, []);
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        isBooting,
+        needsSuperAdminSetup,
+        toasts,
+        addToast,
+        removeToast,
+        login,
+        setupSuperAdmin,
+        logout,
+        refreshUser,
+        setUserDirect,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within AuthProvider');
+  }
+  return ctx;
+}
