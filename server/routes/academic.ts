@@ -144,6 +144,25 @@ export function registerAcademicRoutes(app: Express): void {
     }
   });
 
+  app.patch('/api/org/student-settings', requireAuth, requireRole(ORG_ADMIN_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const studentConfig = req.body?.studentConfig;
+      if (!studentConfig || typeof studentConfig !== 'object') {
+        res.status(400).json({ error: 'Student configuration object is required.' });
+        return;
+      }
+      await execSql(
+        `UPDATE institution_settings SET student_config_json = ?, updated_at = datetime('now') WHERE organization_id = ?`,
+        [JSON.stringify(studentConfig), orgId]
+      );
+      res.json({ settings: await getInstitutionSettings(orgId), message: 'Student settings saved successfully.' });
+    } catch (err) {
+      console.error('Update student settings failed:', err);
+      res.status(500).json({ error: 'Failed to save student settings.' });
+    }
+  });
+
   app.put('/api/org/permissions', requireAuth, requireRole(ORG_ADMIN_ROLES), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;

@@ -909,8 +909,14 @@ export async function initializeDatabase(): Promise<void> {
     await ensureColumn('teacher_profiles', 'address', "TEXT NOT NULL DEFAULT ''");
 
     await ensureColumn('student_profiles', 'section_id', 'INTEGER REFERENCES sections(id) ON DELETE SET NULL');
+    await ensureColumn('student_profiles', 'session_id', 'INTEGER REFERENCES academic_sessions(id) ON DELETE SET NULL');
     await ensureColumn('student_profiles', 'admission_number', "TEXT NOT NULL DEFAULT ''");
     await ensureColumn('student_profiles', 'roll_number', "TEXT NOT NULL DEFAULT ''");
+    await ensureColumn('student_profiles', 'admission_date', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'admission_status', "TEXT NOT NULL DEFAULT 'approved'");
+    await ensureColumn('student_profiles', 'photo_url', "TEXT DEFAULT ''");
+    await ensureColumn('student_profiles', 'documents_json', "TEXT DEFAULT '[]'");
+    await ensureColumn('student_profiles', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
     await ensureColumn('student_profiles', 'date_of_birth', "TEXT DEFAULT ''");
     await ensureColumn('student_profiles', 'gender', "TEXT DEFAULT ''");
     await ensureColumn('student_profiles', 'blood_group', "TEXT DEFAULT ''");
@@ -925,6 +931,8 @@ export async function initializeDatabase(): Promise<void> {
     await ensureColumn('student_profiles', 'permanent_address', "TEXT DEFAULT ''");
     await ensureColumn('student_profiles', 'emergency_contact', "TEXT DEFAULT ''");
     await ensureColumn('student_profiles', 'previous_institution', "TEXT DEFAULT ''");
+
+    await ensureColumn('institution_settings', 'student_config_json', "TEXT DEFAULT '{}'");
 
     await ensureColumn('users', 'last_login_at', 'TEXT DEFAULT NULL');
     await ensureColumn('users', 'mobile', "TEXT NOT NULL DEFAULT ''");

@@ -27,6 +27,7 @@ import { ExaminationModule } from '../components/institution/ExaminationModule.t
 import { FinanceModule, type FinanceTabId } from '../components/institution/FinanceModule.tsx';
 import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
+import { StudentManagementModule } from '../components/institution/StudentManagementModule.tsx';
 import { AnnouncementBanner } from '../components/ui/AnnouncementBanner.tsx';
 import { StatusText } from '../components/ui/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -54,9 +55,6 @@ const ACADEMIC_SECTIONS = new Set<string>([
   'teacher-assignments',
   'user-management',
   'add-teacher-staff',
-  'student-admission',
-  'student-info',
-  'admission-management',
   'guardians',
 ]);
 
@@ -131,16 +129,7 @@ export function OrgAdminDashboard() {
             { id: 'add-teacher-staff', label: t('nav.addTeacherStaff', 'Add Teacher & Staff') },
           ],
         },
-        {
-          id: 'student-admission-group',
-          label: t('nav.studentAdmissionGroup', 'Student Admission'),
-          icon: GraduationCap,
-          children: [
-            { id: 'student-admission', label: t('nav.studentAdmission', 'Student Admission') },
-            { id: 'student-info', label: t('nav.studentInfo', 'Student Information') },
-            { id: 'admission-management', label: t('nav.admissionManagement', 'Admission Management') },
-          ],
-        },
+        { id: 'student-management', label: t('nav.studentManagement', 'Student Management'), icon: GraduationCap },
         { id: 'classes', label: t('nav.classManagement', 'Class Management'), icon: Layers },
         { id: 'sections', label: t('nav.sectionManagement', 'Section Management'), icon: LayoutGrid },
         { id: 'subjects', label: t('nav.subjectManagement', 'Subject Management'), icon: BookOpen },
@@ -265,6 +254,8 @@ export function OrgAdminDashboard() {
             }
           }}
         />
+      ) : !isAccountant && activeTab === 'student-management' ? (
+        <StudentManagementModule />
       ) : !isAccountant && ACADEMIC_SECTIONS.has(activeTab) ? (
         <AcademicManagement section={activeTab as AcademicSection} />
       ) : !isAccountant && activeTab === 'exams' ? (
@@ -488,10 +479,10 @@ export function OrgAdminDashboard() {
                 {(isAdmin || isAcademicAdmin) && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('student-admission')}
+                    onClick={() => setActiveTab('student-management')}
                     className="w-full px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors text-left cursor-pointer"
                   >
-                    Student Admission &amp; Enrollment →
+                    Student Management &amp; Admissions →
                   </button>
                 )}
                 {(isAdmin || isAcademicAdmin) && (

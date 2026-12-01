@@ -9,6 +9,13 @@ import {
 } from './db.ts';
 import type { RoleName } from './auth.ts';
 
+export interface FieldPermissions {
+  teacherViewGuardianPhone: boolean;
+  teacherViewStudentAddress: boolean;
+  accountantViewGuardianPhone: boolean;
+  accountantViewStudentAddress: boolean;
+}
+
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function sanitizeText(value: unknown, maxLen = 200): string {
@@ -179,18 +186,28 @@ export interface GradingRule {
   gpa: number;
 }
 
-export interface FieldPermissions {
-  teacherViewGuardianPhone: boolean;
-  teacherViewStudentAddress: boolean;
-  accountantViewGuardianPhone: boolean;
-  accountantViewStudentAddress: boolean;
+export interface StudentConfig {
+  studentIdPrefix: string;
+  admissionNumberPrefix: string;
+  defaultAdmissionStatus: string;
+  requiredFields: string[];
+  requiredDocuments: string[];
 }
+
+export const DEFAULT_STUDENT_CONFIG: StudentConfig = {
+  studentIdPrefix: 'ST-',
+  admissionNumberPrefix: 'ADM-',
+  defaultAdmissionStatus: 'approved',
+  requiredFields: ['fullName', 'email', 'classId', 'gender'],
+  requiredDocuments: ['Birth Certificate', 'Previous Transcripts'],
+};
 
 export async function getInstitutionSettings(orgId: number, executor?: SqlExecutor): Promise<{
   gradingScale: GradingRule[];
   passingPercentage: number;
   enableMeritRank: boolean;
   fieldPermissions: FieldPermissions;
+  studentConfig: StudentConfig;
 }> {
   await ensureInstitutionDefaults(orgId, executor);
   const row = await queryOne<{
@@ -198,10 +215,12 @@ export async function getInstitutionSettings(orgId: number, executor?: SqlExecut
     passing_percentage: number;
     enable_merit_rank: number;
     field_permissions_json: string;
+    student_config_json: string;
   }>('SELECT * FROM institution_settings WHERE organization_id = ?', [orgId], executor);
 
   let gradingScale: GradingRule[] = DEFAULT_GRADING_SCALE;
   let fieldPermissions: FieldPermissions = DEFAULT_FIELD_PERMISSIONS;
+  let studentConfig: StudentConfig = DEFAULT_STUDENT_CONFIG;
 
   if (row?.grading_scale_json) {
     try {
@@ -217,12 +236,20 @@ export async function getInstitutionSettings(orgId: number, executor?: SqlExecut
       fieldPermissions = DEFAULT_FIELD_PERMISSIONS;
     }
   }
+  if (row?.student_config_json) {
+    try {
+      studentConfig = { ...DEFAULT_STUDENT_CONFIG, ...JSON.parse(row.student_config_json) };
+    } catch {
+      studentConfig = DEFAULT_STUDENT_CONFIG;
+    }
+  }
 
   return {
     gradingScale,
     passingPercentage: Number(row?.passing_percentage ?? 33),
     enableMeritRank: Number(row?.enable_merit_rank ?? 1) === 1,
     fieldPermissions,
+    studentConfig,
   };
 }
 

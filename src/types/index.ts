@@ -153,6 +153,28 @@ export interface PlatformUserRecord {
   emergency_contact?: string;
   previous_institution?: string;
   enrollment_date?: string;
+  session_id?: number | null;
+  session_name?: string | null;
+  admission_date?: string;
+  admission_status?: string;
+  photo_url?: string;
+  documents_json?: string;
+  is_archived?: number;
+}
+
+export interface StudentDocumentItem {
+  id: string;
+  name: string;
+  url: string;
+  uploadDate: string;
+}
+
+export interface StudentConfig {
+  studentIdPrefix: string;
+  admissionNumberPrefix: string;
+  defaultAdmissionStatus: string;
+  requiredFields: string[];
+  requiredDocuments: string[];
 }
 
 export interface AcademicSessionRecord {

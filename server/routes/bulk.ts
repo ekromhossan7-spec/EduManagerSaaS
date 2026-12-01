@@ -32,6 +32,95 @@ interface BulkRowError {
 
 export function registerBulkRoutes(app: Express): void {
   // =========================================================================
+  // BULK IMPORT PREVIEW: STUDENTS
+  // =========================================================================
+  app.post(
+    '/api/org/bulk/preview-students',
+    requireAuth,
+    requireRole([...ORG_ADMIN_ROLES, 'academic_admin']),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const orgId = req.user!.organizationId!;
+        const csvText = typeof req.body?.csvText === 'string' ? req.body.csvText : '';
+        if (!csvText.trim()) {
+          res.status(400).json({ error: 'CSV content is required.' });
+          return;
+        }
+
+        const parsed = parseCsvText(csvText, 2000);
+        const classes = await queryAll<{ id: number; code: string; name: string }>(
+          'SELECT id, code, name FROM classes WHERE organization_id = ?',
+          [orgId]
+        );
+        const classByCode = new Map(classes.map((c) => [c.code.toUpperCase(), Number(c.id)]));
+        const classByName = new Map(classes.map((c) => [c.name.toLowerCase(), Number(c.id)]));
+
+        const existingUsers = await queryAll<{ email: string }>(
+          'SELECT email FROM users WHERE organization_id = ?',
+          [orgId]
+        );
+        const existingEmails = new Set(existingUsers.map((u) => u.email.toLowerCase()));
+
+        let validCount = 0;
+        let errorCount = 0;
+        const rows: Array<{
+          rowNum: number;
+          fullName: string;
+          email: string;
+          studentCode: string;
+          admissionNumber: string;
+          className: string;
+          errors: string[];
+        }> = [];
+
+        const seenEmails = new Set<string>();
+
+        for (let idx = 0; idx < parsed.rows.length; idx++) {
+          const rowNum = idx + 2;
+          const r = parsed.rows[idx];
+          const fullName = sanitizeText(r.full_name || r.name, 120);
+          const email = sanitizeText(r.email, 160).toLowerCase();
+          const studentCode = sanitizeText(r.student_code, 40);
+          const admissionNumber = sanitizeText(r.admission_number, 40);
+          const clsCode = sanitizeText(r.class_code || r.class || r.class_name, 60);
+
+          const errors: string[] = [];
+          if (!fullName || fullName.length < 2) errors.push('Missing/invalid full name');
+          if (!isValidEmail(email)) errors.push('Invalid email');
+          else if (existingEmails.has(email) || seenEmails.has(email)) errors.push('Email already exists');
+          else seenEmails.add(email);
+
+          let classId: number | null = null;
+          if (clsCode) {
+            classId = classByCode.get(clsCode.toUpperCase()) ?? classByName.get(clsCode.toLowerCase()) ?? null;
+            if (!classId) errors.push(`Class "${clsCode}" not found`);
+          }
+
+          if (errors.length > 0) {
+            errorCount++;
+          } else {
+            validCount++;
+          }
+
+          rows.push({
+            rowNum,
+            fullName,
+            email,
+            studentCode,
+            admissionNumber,
+            className: clsCode,
+            errors,
+          });
+        }
+
+        res.json({ validCount, errorCount, rows });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'CSV preview failed.' });
+      }
+    }
+  );
+
+  // =========================================================================
   // BULK IMPORT: STUDENTS, TEACHERS & STAFF
   // =========================================================================
   app.post(
