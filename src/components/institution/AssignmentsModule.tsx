@@ -252,7 +252,7 @@ export function AssignmentsModule() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Session</label>
               <select
                 required
-                value={createForm.sessionId}
+                value={createForm.sessionId ?? ''}
                 onChange={(e) => setCreateForm({ ...createForm, sessionId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -265,7 +265,7 @@ export function AssignmentsModule() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
               <select
                 required
-                value={createForm.classId}
+                value={createForm.classId ?? ''}
                 onChange={(e) => setCreateForm({ ...createForm, classId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -278,7 +278,7 @@ export function AssignmentsModule() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
               <select
                 required
-                value={createForm.subjectId}
+                value={createForm.subjectId ?? ''}
                 onChange={(e) => setCreateForm({ ...createForm, subjectId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >

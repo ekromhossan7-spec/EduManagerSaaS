@@ -20,6 +20,8 @@ import { BulkImportModal, CsvExportButton } from '../ui/BulkCsvTools.tsx';
 import { DataTable, type ColumnDef } from '../ui/DataTable.tsx';
 import { Modal } from '../ui/Modal.tsx';
 import { StatusText } from '../ui/StatusText.tsx';
+import { GeneralLedgerSection } from './GeneralLedgerSection.tsx';
+import { IncomeExpenseSection } from './IncomeExpenseSection.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useUiConfig } from '../../context/ThemeUiContext.tsx';
 import { ApiError, apiFetch } from '../../lib/api.ts';
@@ -39,9 +41,23 @@ import type {
   StudentFeeDueRecord,
 } from '../../types/index.ts';
 
+export type FinanceTabId =
+  | 'overview'
+  | 'due-collection'
+  | 'dues'
+  | 'cash'
+  | 'purposes'
+  | 'transactions'
+  | 'income-expense'
+  | 'ledger'
+  | 'gateways';
+
 interface FinanceModuleProps {
   mode?: 'admin' | 'payer';
   selectedStudentId?: number | null;
+  externalTab?: FinanceTabId;
+  hideInternalTabs?: boolean;
+  onRequestTabChange?: (nextTab: FinanceTabId) => void;
 }
 
 interface FinanceOverviewStats {
@@ -128,12 +144,35 @@ interface CounterCashCartItem {
   amount: string;
 }
 
-export function FinanceModule({ mode = 'admin', selectedStudentId = null }: FinanceModuleProps) {
+export function FinanceModule({
+  mode = 'admin',
+  selectedStudentId = null,
+  externalTab,
+  hideInternalTabs = false,
+  onRequestTabChange,
+}: FinanceModuleProps) {
   const { user, addToast } = useAuth();
   const { t } = useUiConfig();
   const isOrgAdmin = user?.primaryRole === 'org_owner' || user?.primaryRole === 'org_admin';
 
-  const [tab, setTab] = useState<'overview' | 'dues' | 'cash' | 'purposes' | 'transactions' | 'gateways'>('overview');
+  const [tab, setTab] = useState<FinanceTabId>(externalTab || 'overview');
+
+  useEffect(() => {
+    if (externalTab) {
+      setTab(externalTab);
+    }
+  }, [externalTab]);
+
+  const handleSwitchTab = useCallback(
+    (nextTab: FinanceTabId) => {
+      setTab(nextTab);
+      if (onRequestTabChange) {
+        onRequestTabChange(nextTab);
+      }
+    },
+    [onRequestTabChange]
+  );
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -395,6 +434,37 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
       return matchClass && matchStatus && matchSearch;
     });
   }, [dues, dueClassFilter, dueStatusFilter, dueSearch]);
+
+  // Unpaid dues queue for Student Due Collection
+  const unpaidDueCollectionRows = useMemo(() => {
+    return dues.filter((d) => {
+      if (d.status !== 'due' && d.status !== 'partial') return false;
+      const matchClass = dueClassFilter === 'all' || String(d.class_id) === dueClassFilter;
+      const q = dueSearch.trim().toLowerCase();
+      const matchSearch =
+        !q ||
+        (d.student_name || '').toLowerCase().includes(q) ||
+        (d.student_code || '').toLowerCase().includes(q) ||
+        (d.fee_name || '').toLowerCase().includes(q) ||
+        d.billing_period.toLowerCase().includes(q);
+      return matchClass && matchSearch;
+    });
+  }, [dues, dueClassFilter, dueSearch]);
+
+  const dueCollectionSummary = useMemo(() => {
+    const uniqueStudents = new Set<number>();
+    let totalBalance = 0;
+    for (const d of unpaidDueCollectionRows) {
+      uniqueStudents.add(d.student_user_id);
+      const net = Math.max(0, Number(d.amount) - Number(d.discount_amount) + Number(d.late_fee));
+      totalBalance += Math.max(0, net - Number(d.paid_amount));
+    }
+    return {
+      pendingRecords: unpaidDueCollectionRows.length,
+      uniqueStudents: uniqueStudents.size,
+      totalBalance,
+    };
+  }, [unpaidDueCollectionRows]);
 
   // Student dues & computed helpers for Counter Cash Collection
   const selectedCashStudent = useMemo(
@@ -777,7 +847,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
       swiftCode: b.swift_code || '',
       iban: b.iban || '',
       notes: b.notes || '',
-      status: b.status,
+      status: b.status || 'active',
     });
     setBankModalOpen(true);
   };
@@ -999,13 +1069,109 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                     amount: String(bal),
                   },
                 ]);
-                setTab('cash');
+                handleSwitchTab('cash');
               }}
               className="px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap"
             >
               Collect
             </button>
           )}
+        </div>
+      ),
+    },
+  ];
+
+  const dueCollectionColumns: ColumnDef<StudentFeeDueRecord>[] = [
+    {
+      key: 'student',
+      header: 'Student',
+      render: (d) => (
+        <div>
+          <p className="font-medium text-slate-900">{d.student_name}</p>
+          <p className="text-xs font-mono text-slate-500">
+            {d.student_code} · Roll {d.roll_number || '—'} · {d.class_name}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'fee',
+      header: 'Fee Purpose & Period',
+      render: (d) => (
+        <div>
+          <p className="font-medium text-slate-900">{d.fee_name}</p>
+          <p className="text-xs font-mono text-slate-500">
+            {d.billing_period} · {d.fee_code}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'net',
+      header: 'Net Payable / Paid',
+      align: 'right',
+      render: (d) => {
+        const net = Math.max(0, Number(d.amount) - Number(d.discount_amount) + Number(d.late_fee));
+        return (
+          <div className="font-mono tabular-nums text-xs">
+            <p className="font-medium text-slate-900">{formatBDT(net)}</p>
+            <p className="text-slate-500">Paid: {formatBDT(d.paid_amount)}</p>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'balance',
+      header: 'Due Balance',
+      align: 'right',
+      render: (d) => {
+        const net = Math.max(0, Number(d.amount) - Number(d.discount_amount) + Number(d.late_fee));
+        const bal = Math.max(0, net - Number(d.paid_amount));
+        return (
+          <span className="font-mono tabular-nums text-xs font-semibold text-red-700">
+            {formatBDT(bal)}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (d) => <StatusText status={d.status} />,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (d) => (
+        <div className="inline-flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const bal = Math.max(
+                0,
+                Number(d.amount) - Number(d.discount_amount) + Number(d.late_fee) - Number(d.paid_amount)
+              );
+              setCashStudentId(String(d.student_user_id));
+              setCashReviewMode(false);
+              setCashCart([
+                {
+                  lineId: `due-${d.id}-${Date.now()}`,
+                  feePurposeId: d.fee_purpose_id,
+                  purposeName: d.fee_name || 'Fee Due',
+                  purposeCode: d.fee_code || 'FEE',
+                  dueId: d.id,
+                  billingPeriod: d.billing_period,
+                  amount: String(bal),
+                },
+              ]);
+              handleSwitchTab('cash');
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded whitespace-nowrap cursor-pointer"
+          >
+            <Banknote className="w-3.5 h-3.5" />
+            Collect Payment
+          </button>
         </div>
       ),
     },
@@ -1324,7 +1490,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                   <div>
                     <label className="block font-medium text-slate-700 mb-1">Select Destination Bank</label>
                     <select
-                      value={selectedBankId}
+                      value={selectedBankId ?? ''}
                       onChange={(e) => setSelectedBankId(e.target.value)}
                       className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
                     >
@@ -1470,55 +1636,113 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
   // =========================================================================
   // ADMIN / ACCOUNTANT VIEW
   // =========================================================================
+  const STANDALONE_HEADERS: Partial<Record<FinanceTabId, { title: string; subtitle: string }>> = {
+    overview: {
+      title: t('finance.tabOverview', 'Collection Overview'),
+      subtitle: 'Live fee collection statistics, class-wise breakdown, and fee purpose summary.',
+    },
+    'due-collection': {
+      title: 'Student Due Collection',
+      subtitle: 'Select students with pending or partial dues to collect fees immediately at the counter.',
+    },
+    dues: {
+      title: 'Student Fees Due',
+      subtitle: 'Manage student fee dues, adjust discounts/late fees, bulk import CSV dues, or generate monthly dues.',
+    },
+    cash: {
+      title: 'Counter Cash Collection',
+      subtitle: 'Collect student fees at the accounts counter with multi-purpose breakdown and printable receipts.',
+    },
+    purposes: {
+      title: 'Fee Purpose & Structures',
+      subtitle: 'Define fee categories and configure class-wise fee schedules.',
+    },
+    transactions: {
+      title: 'Transaction & Invoice',
+      subtitle: 'Review completed or pending payment transactions and print official receipts.',
+    },
+    gateways: {
+      title: 'Payment & Bank Setup',
+      subtitle: 'Configure optional mobile banking wallets, bank accounts, or manual cash-only mode.',
+    },
+  };
+
+  const standaloneMeta = hideInternalTabs ? STANDALONE_HEADERS[tab] : undefined;
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">
-            {t('finance.title', 'Fee Management & Payment Collection')}
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Manage fee purposes, class structures, bulk dues, counter cash/bank collections, and optional payment integrations.
-          </p>
+      {!hideInternalTabs ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-900">
+              {t('finance.title', 'Fee Management & Payment Collection')}
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Manage fee purposes, class structures, bulk dues, counter cash/bank collections, and optional payment integrations.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setGenerateModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Generate Monthly Dues</span>
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setGenerateModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Generate Monthly Dues</span>
-          </button>
+      ) : standaloneMeta ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-900">{standaloneMeta.title}</h1>
+            <p className="text-sm text-slate-500 mt-1">{standaloneMeta.subtitle}</p>
+          </div>
+          {(tab === 'dues' || tab === 'due-collection') && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setGenerateModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Generate Monthly Dues</span>
+              </button>
+            </div>
+          )}
         </div>
-      </div>
+      ) : null}
 
-      {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-1 border-b border-slate-200">
-        {(
-          [
-            { id: 'overview', label: t('finance.tabOverview', 'Collection Overview') },
-            { id: 'dues', label: t('finance.tabDues', 'Student Fee Dues') },
-            { id: 'cash', label: t('finance.tabCash', 'Counter Cash Collection') },
-            { id: 'purposes', label: t('finance.tabPurposes', 'Fee Purposes & Structures') },
-            { id: 'transactions', label: t('finance.tabTransactions', 'Transactions & Invoices') },
-            { id: 'gateways', label: t('finance.tabGateways', 'Payment & Bank Setup') },
-          ] as const
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
-              tab === item.id
-                ? 'border-blue-700 text-blue-700 font-semibold'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      {/* Sub-navigation (hidden when driven by sidebar) */}
+      {!hideInternalTabs && (
+        <div className="flex flex-wrap gap-1 border-b border-slate-200">
+          {(
+            [
+              { id: 'overview', label: t('finance.tabOverview', 'Collection Overview') },
+              { id: 'dues', label: t('finance.tabDues', 'Student Fee Dues') },
+              { id: 'cash', label: t('finance.tabCash', 'Counter Cash Collection') },
+              { id: 'purposes', label: t('finance.tabPurposes', 'Fee Purposes & Structures') },
+              { id: 'transactions', label: t('finance.tabTransactions', 'Transactions & Invoices') },
+              { id: 'income-expense', label: t('finance.tabIncomeExpense', 'Income & Expense') },
+              { id: 'ledger', label: t('finance.tabLedger', 'General Ledger') },
+              { id: 'gateways', label: t('finance.tabGateways', 'Payment & Bank Setup') },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSwitchTab(item.id)}
+              className={`px-3.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+                tab === item.id
+                  ? 'border-blue-700 text-blue-700 font-semibold'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {tab === 'overview' && (
         <div className="space-y-6">
@@ -1646,6 +1870,57 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
         </div>
       )}
 
+      {tab === 'due-collection' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Unpaid Fee Records</p>
+              <p className="text-2xl font-semibold font-mono tabular-nums text-slate-900 mt-1">
+                {loading ? '—' : dueCollectionSummary.pendingRecords}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Students With Pending Dues</p>
+              <p className="text-2xl font-semibold font-mono tabular-nums text-slate-900 mt-1">
+                {loading ? '—' : dueCollectionSummary.uniqueStudents}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Total Collectible Balance</p>
+              <p className="text-2xl font-semibold font-mono tabular-nums text-red-700 mt-1">
+                {loading ? '—' : formatBDT(dueCollectionSummary.totalBalance)}
+              </p>
+            </div>
+          </div>
+
+          <DataTable
+            data={unpaidDueCollectionRows}
+            columns={dueCollectionColumns}
+            keyExtractor={(d) => d.id}
+            loading={loading}
+            searchValue={dueSearch}
+            onSearchChange={setDueSearch}
+            searchPlaceholder="Search student, student ID, fee, or period..."
+            filters={
+              <select
+                value={dueClassFilter ?? 'all'}
+                onChange={(e) => setDueClassFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+              >
+                <option value="all">All Classes</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            }
+            emptyTitle="No pending student dues"
+            emptyDescription="All generated student dues for the selected filters are settled."
+          />
+        </div>
+      )}
+
       {tab === 'dues' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1689,7 +1964,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
             filters={
               <>
                 <select
-                  value={dueClassFilter}
+                  value={dueClassFilter ?? 'all'}
                   onChange={(e) => setDueClassFilter(e.target.value)}
                   className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
                 >
@@ -1701,7 +1976,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                   ))}
                 </select>
                 <select
-                  value={dueStatusFilter}
+                  value={dueStatusFilter ?? 'all'}
                   onChange={(e) => setDueStatusFilter(e.target.value)}
                   className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
                 >
@@ -1752,7 +2027,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                     {t('finance.cashStudentLabel', 'Select Student ID')}
                   </label>
                   <select
-                    value={cashStudentId}
+                    value={cashStudentId ?? ''}
                     onChange={(e) => handleSelectCashStudent(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
@@ -1810,7 +2085,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                   <label className="block text-xs font-medium text-slate-700 mb-1">Payment Purpose</label>
                   <select
                     disabled={!cashStudentId}
-                    value={cashPurposeSelectId}
+                    value={cashPurposeSelectId ?? ''}
                     onChange={(e) => handleSelectCashPurpose(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-50"
                   >
@@ -1856,7 +2131,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                     Apply to Existing Pending Due (Optional)
                   </label>
                   <select
-                    value={cashPurposeLinkedDueId}
+                    value={cashPurposeLinkedDueId ?? ''}
                     onChange={(e) => {
                       const val = e.target.value;
                       setCashPurposeLinkedDueId(val);
@@ -1946,7 +2221,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Collection Method</label>
                   <select
-                    value={cashMethod}
+                    value={cashMethod || 'cash'}
                     onChange={(e) => setCashMethod(e.target.value as 'cash' | 'bank_transfer')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
@@ -1973,7 +2248,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">Bank Account</label>
                     <select
-                      value={cashBankAccountId}
+                      value={cashBankAccountId ?? ''}
                       onChange={(e) => setCashBankAccountId(e.target.value)}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                     >
@@ -2557,6 +2832,10 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
         </div>
       )}
 
+      {tab === 'income-expense' && <IncomeExpenseSection onDataChanged={loadAdminData} />}
+
+      {tab === 'ledger' && <GeneralLedgerSection />}
+
       {/* Modals */}
       <Modal open={purposeModalOpen} onClose={() => setPurposeModalOpen(false)} title="Create Fee Purpose" maxWidth="sm">
         <form onSubmit={handleCreatePurpose} className="space-y-3">
@@ -2586,7 +2865,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Frequency</label>
               <select
-                value={purposeForm.frequency}
+                value={purposeForm.frequency || 'monthly'}
                 onChange={(e) => setPurposeForm({ ...purposeForm, frequency: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2631,7 +2910,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
               <label className="block text-xs font-medium text-slate-700 mb-1">Session</label>
               <select
                 required
-                value={structureForm.sessionId}
+                value={structureForm.sessionId ?? ''}
                 onChange={(e) => setStructureForm({ ...structureForm, sessionId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2647,7 +2926,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
               <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
               <select
                 required
-                value={structureForm.classId}
+                value={structureForm.classId ?? ''}
                 onChange={(e) => setStructureForm({ ...structureForm, classId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2663,7 +2942,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
               <label className="block text-xs font-medium text-slate-700 mb-1">Fee Purpose</label>
               <select
                 required
-                value={structureForm.feePurposeId}
+                value={structureForm.feePurposeId ?? ''}
                 onChange={(e) => setStructureForm({ ...structureForm, feePurposeId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2742,7 +3021,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
               <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
               <select
                 required
-                value={generateForm.sessionId}
+                value={generateForm.sessionId ?? ''}
                 onChange={(e) => setGenerateForm({ ...generateForm, sessionId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2769,7 +3048,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Filter by Class (Optional)</label>
               <select
-                value={generateForm.classId}
+                value={generateForm.classId ?? ''}
                 onChange={(e) => setGenerateForm({ ...generateForm, classId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2784,7 +3063,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Filter by Fee Purpose (Optional)</label>
               <select
-                value={generateForm.feePurposeId}
+                value={generateForm.feePurposeId ?? ''}
                 onChange={(e) => setGenerateForm({ ...generateForm, feePurposeId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2942,7 +3221,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Mode</label>
               <select
-                value={gatewayForm.mode}
+                value={gatewayForm.mode || 'sandbox'}
                 onChange={(e) => setGatewayForm({ ...gatewayForm, mode: e.target.value as 'sandbox' | 'live' })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -2953,7 +3232,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
               <select
-                value={gatewayForm.status}
+                value={gatewayForm.status || 'active'}
                 onChange={(e) => setGatewayForm({ ...gatewayForm, status: e.target.value as 'active' | 'inactive' })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -3091,7 +3370,7 @@ export function FinanceModule({ mode = 'admin', selectedStudentId = null }: Fina
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
               <select
-                value={bankForm.status}
+                value={bankForm.status || 'active'}
                 onChange={(e) => setBankForm({ ...bankForm, status: e.target.value as 'active' | 'inactive' })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >

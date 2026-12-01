@@ -28,6 +28,15 @@ export const ACADEMIC_ROLES: RoleName[] = ['org_owner', 'org_admin', 'academic_a
 export const FINANCE_ROLES: RoleName[] = ['org_owner', 'org_admin', 'accountant'];
 export const STAFF_ROLES: RoleName[] = ['org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher'];
 
+export interface AuthSubscriptionSummary {
+  planName: string;
+  status: string;
+  computedStatus: 'active' | 'expiring_soon' | 'expired' | 'suspended';
+  startDate: string;
+  expiryDate: string;
+  daysRemaining: number | null;
+}
+
 export interface AuthenticatedUser {
   id: number;
   organizationId: number | null;
@@ -46,6 +55,7 @@ export interface AuthenticatedUser {
   roles: RoleName[];
   primaryRole: RoleName;
   canCustomizeUi: boolean;
+  subscription?: AuthSubscriptionSummary | null;
 }
 
 export interface AuthRequest extends Request {
@@ -199,6 +209,52 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
       Number(permRow.organization_id) === Number(userRow.organization_id) &&
       Number(permRow.can_customize_ui) === 1);
 
+  let subscription: AuthSubscriptionSummary | null = null;
+  if (userRow.organization_id !== null && ['org_owner', 'org_admin', 'academic_admin'].includes(primaryRole)) {
+    const subRow = await queryOne<{
+      plan_name: string;
+      status: string;
+      start_date: string;
+      expiry_date: string;
+    }>(
+      `SELECT s.status, s.start_date, s.expiry_date, p.name as plan_name
+       FROM subscriptions s
+       JOIN subscription_plans p ON p.id = s.plan_id
+       WHERE s.organization_id = ? AND s.is_current = 1
+       ORDER BY s.id DESC
+       LIMIT 1`,
+      [Number(userRow.organization_id)]
+    );
+
+    if (subRow) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      let daysRemaining: number | null = null;
+      if (subRow.expiry_date) {
+        const expMs = new Date(`${subRow.expiry_date}T00:00:00Z`).getTime();
+        const todayMs = new Date(`${todayIso}T00:00:00Z`).getTime();
+        if (Number.isFinite(expMs) && Number.isFinite(todayMs)) {
+          daysRemaining = Math.ceil((expMs - todayMs) / (24 * 60 * 60 * 1000));
+        }
+      }
+      let computedStatus: AuthSubscriptionSummary['computedStatus'] = 'active';
+      if (userRow.org_status !== 'active' || ['inactive', 'cancelled'].includes(subRow.status)) {
+        computedStatus = 'suspended';
+      } else if (subRow.status === 'expired' || (daysRemaining !== null && daysRemaining < 0)) {
+        computedStatus = 'expired';
+      } else if (daysRemaining !== null && daysRemaining <= 7) {
+        computedStatus = 'expiring_soon';
+      }
+      subscription = {
+        planName: subRow.plan_name,
+        status: subRow.status,
+        computedStatus,
+        startDate: subRow.start_date,
+        expiryDate: subRow.expiry_date,
+        daysRemaining,
+      };
+    }
+  }
+
   return {
     id: Number(userRow.id),
     organizationId: userRow.organization_id !== null ? Number(userRow.organization_id) : null,
@@ -217,6 +273,7 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
     roles,
     primaryRole,
     canCustomizeUi,
+    subscription,
   };
 }
 
@@ -398,10 +455,21 @@ export async function logActivity(params: {
   );
 }
 
+export function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  if (Array.isArray(fwd) && fwd[0]) {
+    return fwd[0].split(',')[0].trim().slice(0, 64);
+  }
+  return String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '').slice(0, 64);
+}
+
 export async function logAuditEvent(params: {
-  organizationId: number;
+  organizationId: number | null;
   actor: AuthenticatedUser;
-  actionType: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'PUBLISH' | 'REVERSE' | 'PAYMENT';
+  actionType: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'PUBLISH' | 'REVERSE' | 'PAYMENT' | 'STATUS_CHANGE';
   module: string;
   entityType: string;
   entityId: string | number;
@@ -411,6 +479,7 @@ export async function logAuditEvent(params: {
   newValue?: string | number | null;
   reason?: string;
   correlationId?: string;
+  ipAddress?: string;
 }, executor?: SqlExecutor): Promise<void> {
   const prevStr = params.previousValue === undefined || params.previousValue === null ? '' : String(params.previousValue);
   const nextStr = params.newValue === undefined || params.newValue === null ? '' : String(params.newValue);
@@ -419,8 +488,8 @@ export async function logAuditEvent(params: {
   await execSql(
     `INSERT INTO audit_logs (
        organization_id, actor_user_id, actor_name, actor_role, action_type, module,
-       entity_type, entity_id, entity_label, field_name, previous_value, new_value, reason, correlation_id
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       entity_type, entity_id, entity_label, field_name, previous_value, new_value, reason, correlation_id, ip_address
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       params.organizationId,
       params.actor.id,
@@ -436,6 +505,7 @@ export async function logAuditEvent(params: {
       nextStr,
       params.reason || '',
       params.correlationId || crypto.randomUUID().slice(0, 12),
+      params.ipAddress || '',
     ],
     executor
   );

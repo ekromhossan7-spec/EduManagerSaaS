@@ -239,6 +239,7 @@ export async function initializeDatabase(): Promise<void> {
         pending_email TEXT DEFAULT NULL,
         email_verify_code TEXT DEFAULT NULL,
         email_verify_expires_at TEXT DEFAULT NULL,
+        last_login_at TEXT DEFAULT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
@@ -710,7 +711,7 @@ export async function initializeDatabase(): Promise<void> {
 
       CREATE TABLE IF NOT EXISTS audit_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
         actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         actor_name TEXT NOT NULL,
         actor_role TEXT NOT NULL,
@@ -724,6 +725,7 @@ export async function initializeDatabase(): Promise<void> {
         new_value TEXT DEFAULT '',
         reason TEXT DEFAULT '',
         correlation_id TEXT DEFAULT '',
+        ip_address TEXT DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -772,6 +774,97 @@ export async function initializeDatabase(): Promise<void> {
       );
 
       CREATE INDEX IF NOT EXISTS idx_ui_perm_org ON ui_customization_permissions(organization_id);
+
+      CREATE TABLE IF NOT EXISTS financial_heads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+        name TEXT NOT NULL,
+        code TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, type, code)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_financial_heads_org_type ON financial_heads(organization_id, type);
+
+      CREATE TABLE IF NOT EXISTS financial_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        entry_type TEXT NOT NULL CHECK (entry_type IN ('income', 'expense')),
+        head_id INTEGER REFERENCES financial_heads(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        amount REAL NOT NULL,
+        entry_date TEXT NOT NULL,
+        payment_method TEXT NOT NULL DEFAULT 'cash',
+        party_name TEXT DEFAULT '',
+        reference_number TEXT DEFAULT '',
+        description TEXT DEFAULT '',
+        attachment_name TEXT DEFAULT '',
+        attachment_url TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'cancelled')),
+        created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_financial_entries_org_date ON financial_entries(organization_id, entry_type, entry_date);
+
+      CREATE TABLE IF NOT EXISTS ledger_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        source_type TEXT NOT NULL CHECK (source_type IN ('fee_payment', 'income_entry', 'expense_entry', 'fee_refund')),
+        source_id INTEGER NOT NULL,
+        entry_date TEXT NOT NULL,
+        reference_number TEXT NOT NULL,
+        entry_type TEXT NOT NULL CHECK (entry_type IN ('income', 'expense', 'fee_payment', 'reversal')),
+        head_name TEXT NOT NULL,
+        party_name TEXT DEFAULT '',
+        description TEXT DEFAULT '',
+        payment_method TEXT NOT NULL DEFAULT 'cash',
+        debit_amount REAL NOT NULL DEFAULT 0,
+        credit_amount REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'reversed')),
+        created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, source_type, source_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(organization_id, entry_date);
+
+      CREATE TABLE IF NOT EXISTS platform_announcements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high', 'urgent')),
+        display_category TEXT NOT NULL DEFAULT 'general' CHECK (display_category IN ('pinned', 'normal', 'important', 'warning', 'general')),
+        is_pinned INTEGER NOT NULL DEFAULT 0,
+        is_published INTEGER NOT NULL DEFAULT 1,
+        target_all INTEGER NOT NULL DEFAULT 1,
+        publish_date TEXT DEFAULT '',
+        expiry_date TEXT DEFAULT '',
+        created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS platform_announcement_targets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        announcement_id INTEGER NOT NULL REFERENCES platform_announcements(id) ON DELETE CASCADE,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        UNIQUE (announcement_id, organization_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_platform_ann_targets_org ON platform_announcement_targets(organization_id);
+
+      CREATE TABLE IF NOT EXISTS login_page_configs (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        config_json TEXT NOT NULL,
+        updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
     `);
 
     // Safe additive column migrations for pre-existing Phase 1 tables in Turso
@@ -803,6 +896,13 @@ export async function initializeDatabase(): Promise<void> {
 
     await ensureColumn('classes', 'class_order', 'INTEGER NOT NULL DEFAULT 1');
     await ensureColumn('classes', 'capacity', 'INTEGER NOT NULL DEFAULT 60');
+    await ensureColumn('classes', 'status', "TEXT NOT NULL DEFAULT 'active'");
+
+    await ensureColumn('subjects', 'subject_type', "TEXT NOT NULL DEFAULT 'compulsory'");
+    await ensureColumn('subjects', 'class_id', 'INTEGER REFERENCES classes(id) ON DELETE SET NULL');
+    await ensureColumn('subjects', 'status', "TEXT NOT NULL DEFAULT 'active'");
+
+    await ensureColumn('class_subjects', 'section_id', 'INTEGER REFERENCES sections(id) ON DELETE SET NULL');
 
     await ensureColumn('teacher_profiles', 'designation', "TEXT NOT NULL DEFAULT 'Assistant Teacher'");
     await ensureColumn('teacher_profiles', 'mobile', "TEXT NOT NULL DEFAULT ''");
@@ -826,7 +926,55 @@ export async function initializeDatabase(): Promise<void> {
     await ensureColumn('student_profiles', 'emergency_contact', "TEXT DEFAULT ''");
     await ensureColumn('student_profiles', 'previous_institution', "TEXT DEFAULT ''");
 
+    await ensureColumn('users', 'last_login_at', 'TEXT DEFAULT NULL');
+    await ensureColumn('users', 'mobile', "TEXT NOT NULL DEFAULT ''");
+    await ensureColumn('audit_logs', 'ip_address', "TEXT DEFAULT ''");
+
+    // Migrate audit_logs.organization_id to nullable for platform-level audit entries if still NOT NULL
+    const auditTbl = await queryOne<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'audit_logs'"
+    );
+    if (auditTbl && auditTbl.sql && /organization_id\s+INTEGER\s+NOT\s+NULL/i.test(auditTbl.sql)) {
+      await db.execute('PRAGMA foreign_keys = OFF');
+      await db.executeMultiple(`
+        CREATE TABLE IF NOT EXISTS audit_logs_v6 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+          actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          actor_name TEXT NOT NULL,
+          actor_role TEXT NOT NULL,
+          action_type TEXT NOT NULL,
+          module TEXT NOT NULL,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          entity_label TEXT DEFAULT '',
+          field_name TEXT NOT NULL,
+          previous_value TEXT DEFAULT '',
+          new_value TEXT DEFAULT '',
+          reason TEXT DEFAULT '',
+          correlation_id TEXT DEFAULT '',
+          ip_address TEXT DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO audit_logs_v6 (
+          id, organization_id, actor_user_id, actor_name, actor_role, action_type, module,
+          entity_type, entity_id, entity_label, field_name, previous_value, new_value,
+          reason, correlation_id, ip_address, created_at
+        )
+        SELECT id, organization_id, actor_user_id, actor_name, actor_role, action_type, module,
+               entity_type, entity_id, entity_label, field_name, previous_value, new_value,
+               reason, correlation_id, COALESCE(ip_address, ''), created_at
+        FROM audit_logs;
+        DROP TABLE audit_logs;
+        ALTER TABLE audit_logs_v6 RENAME TO audit_logs;
+        CREATE INDEX IF NOT EXISTS idx_audit_org_entity ON audit_logs(organization_id, entity_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_org_actor ON audit_logs(organization_id, actor_user_id);
+      `);
+      await db.execute('PRAGMA foreign_keys = ON');
+    }
+
     await seedReferenceData();
+    await backfillLegacyPaymentsAndHeads();
   })();
 
   try {
@@ -902,6 +1050,90 @@ async function seedReferenceData(): Promise<void> {
   }
 }
 
+const DEFAULT_FINANCIAL_HEADS: Array<{ type: 'income' | 'expense'; code: string; name: string; description: string }> = [
+  { type: 'income', code: 'INC-TUITION', name: 'Tuition & Student Fees', description: 'Student tuition and regular academic fee collections' },
+  { type: 'income', code: 'INC-ADMISSION', name: 'Admission & Registration', description: 'New admission and enrollment form fees' },
+  { type: 'income', code: 'INC-EXAM', name: 'Examination & Certificates', description: 'Exam registration, marksheet, and certificate fees' },
+  { type: 'income', code: 'INC-GRANT', name: 'Donations & Grants', description: 'Institutional grants, sponsorship, and donations' },
+  { type: 'income', code: 'INC-OTHER', name: 'Other Income', description: 'Miscellaneous institutional income' },
+  { type: 'expense', code: 'EXP-SALARY', name: 'Staff Salaries & Allowances', description: 'Teacher and staff monthly payroll' },
+  { type: 'expense', code: 'EXP-UTILITY', name: 'Utilities & Electricity', description: 'Electricity, water, internet, and telecom bills' },
+  { type: 'expense', code: 'EXP-RENT', name: 'Rent & Campus Maintenance', description: 'Campus rent, repairs, and facility upkeep' },
+  { type: 'expense', code: 'EXP-SUPPLY', name: 'Stationery & Academic Supplies', description: 'Books, lab materials, printing, and office stationery' },
+  { type: 'expense', code: 'EXP-EVENT', name: 'Events & Co-Curricular', description: 'Annual sports, cultural events, and prizes' },
+  { type: 'expense', code: 'EXP-OTHER', name: 'Miscellaneous Expense', description: 'General institutional expenses' },
+];
+
+export async function ensureDefaultFinancialHeads(organizationId: number, executor?: SqlExecutor): Promise<void> {
+  const existing = await queryOne<{ count: number }>(
+    'SELECT COUNT(*) as count FROM financial_heads WHERE organization_id = ?',
+    [organizationId],
+    executor
+  );
+  if (existing && Number(existing.count) > 0) return;
+
+  for (const h of DEFAULT_FINANCIAL_HEADS) {
+    await execSql(
+      `INSERT OR IGNORE INTO financial_heads (organization_id, type, code, name, description, status)
+       VALUES (?, ?, ?, ?, ?, 'active')`,
+      [organizationId, h.type, h.code, h.name, h.description],
+      executor
+    );
+  }
+}
+
+async function backfillLegacyPaymentsAndHeads(): Promise<void> {
+  const orgs = await queryAll<{ id: number }>('SELECT id FROM organizations');
+  for (const org of orgs) {
+    await ensureDefaultFinancialHeads(Number(org.id));
+  }
+
+  const paidTxns = await queryAll<{
+    id: number;
+    organization_id: number;
+    student_user_id: number;
+    invoice_number: string;
+    payment_method: string;
+    total_amount: number;
+    status: string;
+    collected_by_user_id: number | null;
+    notes: string;
+    created_at: string;
+    student_name: string | null;
+  }>(
+    `SELECT pt.id, pt.organization_id, pt.student_user_id, pt.invoice_number, pt.payment_method,
+            pt.total_amount, pt.status, pt.collected_by_user_id, pt.notes, pt.created_at,
+            u.full_name as student_name
+     FROM payment_transactions pt
+     LEFT JOIN users u ON u.id = pt.student_user_id
+     WHERE pt.status IN ('paid', 'verified', 'refunded')`
+  );
+
+  for (const pt of paidTxns) {
+    const entryDate = String(pt.created_at || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
+    const ledgerStatus = pt.status === 'refunded' ? 'reversed' : 'posted';
+    await execSql(
+      `INSERT OR IGNORE INTO ledger_entries (
+         organization_id, source_type, source_id, entry_date, reference_number, entry_type,
+         head_name, party_name, description, payment_method, debit_amount, credit_amount, status, created_by_user_id, created_at
+       ) VALUES (?, 'fee_payment', ?, ?, ?, 'fee_payment', 'Student Fee Collection', ?, ?, ?, 0, ?, ?, ?, ?)`,
+      [
+        pt.organization_id,
+        pt.id,
+        entryDate,
+        pt.invoice_number,
+        pt.student_name || `Student #${pt.student_user_id}`,
+        pt.notes || `Fee collection invoice ${pt.invoice_number}`,
+        pt.payment_method,
+        Number(pt.total_amount || 0),
+        ledgerStatus,
+        pt.collected_by_user_id,
+        pt.created_at,
+      ]
+    );
+  }
+}
+
 export async function ensureInstitutionDefaults(organizationId: number, executor?: SqlExecutor): Promise<void> {
   await execSql(
     `INSERT OR IGNORE INTO institution_settings (organization_id, grading_scale_json, passing_percentage, enable_merit_rank, field_permissions_json)
@@ -913,4 +1145,5 @@ export async function ensureInstitutionDefaults(organizationId: number, executor
     ],
     executor
   );
+  await ensureDefaultFinancialHeads(organizationId, executor);
 }

@@ -403,7 +403,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Examination</label>
               <select
-                value={marksExamId}
+                value={marksExamId ?? ''}
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setMarksExamId(nextId);
@@ -423,7 +423,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
               <select
-                value={marksSubjectId}
+                value={marksSubjectId ?? ''}
                 onChange={(e) => setMarksSubjectId(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -538,7 +538,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <select
-              value={resultExamFilter}
+              value={resultExamFilter ?? ''}
               onChange={(e) => setResultExamFilter(e.target.value)}
               className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
             >
@@ -664,7 +664,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
-                  value={weightedSessionId}
+                  value={weightedSessionId ?? ''}
                   onChange={(e) => setWeightedSessionId(e.target.value)}
                   className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
                 >
@@ -674,7 +674,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   ))}
                 </select>
                 <select
-                  value={weightedClassId}
+                  value={weightedClassId ?? ''}
                   onChange={(e) => setWeightedClassId(e.target.value)}
                   className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
                 >
@@ -741,7 +741,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">From Session</label>
                 <select
-                  value={promoForm.fromSessionId}
+                  value={promoForm.fromSessionId ?? ''}
                   onChange={(e) => setPromoForm({ ...promoForm, fromSessionId: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
                 >
@@ -754,7 +754,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">To Session</label>
                 <select
-                  value={promoForm.toSessionId}
+                  value={promoForm.toSessionId ?? ''}
                   onChange={(e) => setPromoForm({ ...promoForm, toSessionId: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
                 >
@@ -767,7 +767,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">From Class</label>
                 <select
-                  value={promoForm.fromClassId}
+                  value={promoForm.fromClassId ?? ''}
                   onChange={(e) => setPromoForm({ ...promoForm, fromClassId: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
                 >
@@ -780,7 +780,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Promote To Class</label>
                 <select
-                  value={promoForm.toClassId}
+                  value={promoForm.toClassId ?? ''}
                   onChange={(e) => setPromoForm({ ...promoForm, toClassId: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
                 >
@@ -836,7 +836,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                           </td>
                           <td className="px-3 py-2">
                             <select
-                              value={st.decision}
+                              value={st.decision || 'promoted'}
                               onChange={(e) => {
                                 const next = [...promoPreview];
                                 next[idx] = { ...st, decision: e.target.value };
@@ -991,7 +991,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <label className="block text-xs font-medium text-slate-700 mb-1">Session</label>
               <select
                 required
-                value={examForm.sessionId}
+                value={examForm.sessionId ?? ''}
                 onChange={(e) => setExamForm({ ...examForm, sessionId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1004,7 +1004,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
               <select
                 required
-                value={examForm.classId}
+                value={examForm.classId ?? ''}
                 onChange={(e) => setExamForm({ ...examForm, classId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1029,7 +1029,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
               <select
-                value={examForm.category}
+                value={examForm.category || 'half_yearly'}
                 onChange={(e) => setExamForm({ ...examForm, category: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1114,7 +1114,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
             <select
               required
-              value={examSubjForm.subjectId}
+              value={examSubjForm.subjectId ?? ''}
               onChange={(e) => setExamSubjForm({ ...examSubjForm, subjectId: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
@@ -1188,7 +1188,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <label className="block text-xs font-medium text-slate-700 mb-1">Examination</label>
             <select
               required
-              value={reviseForm.examinationId}
+              value={reviseForm.examinationId ?? ''}
               onChange={(e) => setReviseForm({ ...reviseForm, examinationId: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
@@ -1201,7 +1201,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <label className="block text-xs font-medium text-slate-700 mb-1">Student</label>
             <select
               required
-              value={reviseForm.studentUserId}
+              value={reviseForm.studentUserId ?? ''}
               onChange={(e) => setReviseForm({ ...reviseForm, studentUserId: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
@@ -1219,7 +1219,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
               <select
                 required
-                value={reviseForm.subjectId}
+                value={reviseForm.subjectId ?? ''}
                 onChange={(e) => setReviseForm({ ...reviseForm, subjectId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >

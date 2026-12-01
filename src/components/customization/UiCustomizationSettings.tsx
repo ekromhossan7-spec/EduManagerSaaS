@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
+  Building2,
   Check,
   Eye,
   Globe,
-  Building2,
+  Layout,
+  Menu,
   Palette,
   RotateCcw,
   Save,
@@ -31,12 +34,14 @@ import type {
   UiThemeConfig,
 } from '../../types/index.ts';
 
+import { LoginPageCustomizationPanel } from './LoginPageCustomizationPanel.tsx';
+
 interface UiCustomizationSettingsProps {
   mode: 'super_admin' | 'academic_admin';
   organizations?: OrganizationRecord[];
 }
 
-type SettingsSubTab = 'theme' | 'labels' | 'permissions';
+type SettingsSubTab = 'theme' | 'labels' | 'login-page' | 'permissions';
 
 interface ColorFieldDef {
   key: keyof Omit<Required<UiThemeConfig>, 'fontScale' | 'borderRadius'>;
@@ -48,16 +53,32 @@ const COLOR_FIELDS: ColorFieldDef[] = [
   { key: 'primaryColor', label: 'Primary / Brand Color', description: 'Primary buttons, active indicators, and focus accents' },
   { key: 'primaryHoverColor', label: 'Primary Hover Color', description: 'Hover state for primary action buttons' },
   { key: 'primaryTextColor', label: 'Primary Button Text', description: 'Text/icon color inside primary buttons' },
-  { key: 'selectedBgColor', label: 'Selected Menu Background', description: 'Background tint of active navigation & tab items' },
-  { key: 'selectedTextColor', label: 'Selected Menu Text', description: 'Text/icon color of selected menu items' },
+  { key: 'selectedBgColor', label: 'Selected Menu Background', description: 'Fallback background tint for active items' },
+  { key: 'selectedTextColor', label: 'Selected Menu Text', description: 'Fallback text/icon color for selected items' },
   { key: 'hoverBgColor', label: 'Hover Surface Color', description: 'Row, nav item, and list hover highlight' },
   { key: 'backgroundColor', label: 'Workspace Background', description: 'Main dashboard canvas background' },
-  { key: 'surfaceColor', label: 'Card & Panel Surface', description: 'Cards, tables, modals, and sidebar background' },
+  { key: 'surfaceColor', label: 'Card & Panel Surface', description: 'Cards, tables, and modal container background' },
   { key: 'textColor', label: 'Primary Text Color', description: 'Headings and main body copy' },
   { key: 'mutedTextColor', label: 'Muted / Secondary Text', description: 'Subtitles, metadata, and helper captions' },
   { key: 'borderColor', label: 'Border & Divider Color', description: 'Card outlines, table dividers, and form inputs' },
   { key: 'buttonSecondaryBg', label: 'Secondary Button BG', description: 'Background for secondary / neutral buttons' },
   { key: 'buttonSecondaryText', label: 'Secondary Button Text', description: 'Text color for secondary buttons' },
+];
+
+const SIDEBAR_COLOR_FIELDS: ColorFieldDef[] = [
+  { key: 'sidebarBgColor', label: 'Sidebar Background Color', description: 'Left navigation panel background' },
+  { key: 'sidebarTextColor', label: 'Sidebar Menu Text Color', description: 'Default text color for navigation links' },
+  { key: 'sidebarIconColor', label: 'Sidebar Menu Icon Color', description: 'Icon color for inactive navigation links' },
+  { key: 'sidebarActiveBgColor', label: 'Sidebar Active Item BG', description: 'Background of currently active navigation item' },
+  { key: 'sidebarActiveTextColor', label: 'Sidebar Active Item Text', description: 'Text and icon color for active navigation item' },
+];
+
+const TOPBAR_COLOR_FIELDS: ColorFieldDef[] = [
+  { key: 'topbarBgColor', label: 'Topbar Background Color', description: 'Top header navigation bar background' },
+  { key: 'topbarTextColor', label: 'Topbar Text Color', description: 'Breadcrumbs and institution title in header' },
+  { key: 'topbarIconColor', label: 'Topbar Icon Color', description: 'Mobile menu and header action icons' },
+  { key: 'topbarMenuBgColor', label: 'Topbar Menu / Dropdown BG', description: 'Background for topbar menus & popovers' },
+  { key: 'topbarMenuTextColor', label: 'Topbar Menu / Dropdown Text', description: 'Text color inside topbar menus & popovers' },
 ];
 
 const TEXT_CATEGORIES: Array<'All' | UiTextCategory> = [
@@ -184,15 +205,18 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
   }, [scope, organizations, selectedOrgId, orgMeta, user?.organizationBrandColor]);
 
   const resolvedTheme = useMemo<Required<UiThemeConfig>>(() => {
-    const basePrimary = draftTheme.primaryColor || activeFallbackBrand || DEFAULT_UI_THEME.primaryColor;
+    const cleanDraft = Object.fromEntries(
+      Object.entries(draftTheme || {}).filter(([, v]) => v !== null && v !== undefined && v !== '')
+    ) as UiThemeConfig;
+    const basePrimary = cleanDraft.primaryColor || activeFallbackBrand || DEFAULT_UI_THEME.primaryColor;
     return {
       ...DEFAULT_UI_THEME,
       primaryColor: basePrimary,
-      primaryHoverColor: draftTheme.primaryHoverColor || mixHexColors(basePrimary, '#0f172a', 0.82),
-      primaryTextColor: draftTheme.primaryTextColor || getContrastingTextColor(basePrimary),
-      selectedBgColor: draftTheme.selectedBgColor || mixHexColors(basePrimary, '#ffffff', 0.1),
-      selectedTextColor: draftTheme.selectedTextColor || mixHexColors(basePrimary, '#0f172a', 0.85),
-      ...draftTheme,
+      primaryHoverColor: cleanDraft.primaryHoverColor || mixHexColors(basePrimary, '#0f172a', 0.82),
+      primaryTextColor: cleanDraft.primaryTextColor || getContrastingTextColor(basePrimary),
+      selectedBgColor: cleanDraft.selectedBgColor || mixHexColors(basePrimary, '#ffffff', 0.1),
+      selectedTextColor: cleanDraft.selectedTextColor || mixHexColors(basePrimary, '#0f172a', 0.85),
+      ...cleanDraft,
     };
   }, [draftTheme, activeFallbackBrand]);
 
@@ -341,13 +365,13 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
           </p>
         </div>
 
-        {subTab !== 'permissions' && !accessError && (
+        {subTab !== 'permissions' && subTab !== 'login-page' && !accessError && (
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleResetAll}
               disabled={saving || loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" />
               Reset Scope Defaults
@@ -356,7 +380,7 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
               type="button"
               onClick={handleSave}
               disabled={saving || loading || (mode === 'super_admin' && scope === 'institute' && !selectedOrgId)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5 shrink-0" />
               {saving ? 'Saving...' : 'Save Customization'}
@@ -365,7 +389,8 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
         )}
       </div>
 
-      {/* Scope Bar */}
+      {/* Scope Bar (hidden on Login Page & Permissions tabs) */}
+      {subTab !== 'permissions' && subTab !== 'login-page' && (
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         {mode === 'super_admin' ? (
           <>
@@ -406,7 +431,7 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
                     Institution:
                   </label>
                   <select
-                    value={selectedOrgId}
+                    value={selectedOrgId ?? ''}
                     onChange={(e) => setSelectedOrgId(e.target.value ? Number(e.target.value) : '')}
                     className="px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white min-w-[220px]"
                   >
@@ -452,6 +477,7 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
           </div>
         )}
       </div>
+      )}
 
       {/* Sub-navigation Tabs */}
       <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
@@ -492,27 +518,41 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
         </button>
 
         {mode === 'super_admin' && (
-          <button
-            type="button"
-            onClick={() => setSubTab('permissions')}
-            className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-              subTab === 'permissions'
-                ? 'border-blue-700 text-blue-700 font-semibold'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Shield className="w-4 h-4 shrink-0" />
-            Academic Admin Permissions (RBAC)
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => setSubTab('login-page')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === 'login-page'
+                  ? 'border-blue-700 text-blue-700 font-semibold'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layout className="w-4 h-4 shrink-0" />
+              Login Page
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('permissions')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === 'permissions'
+                  ? 'border-blue-700 text-blue-700 font-semibold'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Shield className="w-4 h-4 shrink-0" />
+              Academic Admin Permissions (RBAC)
+            </button>
+          </>
         )}
       </div>
 
-      {accessError ? (
+      {accessError && subTab !== 'login-page' ? (
         <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-sm text-red-800">
           <p className="font-semibold">Access Restricted</p>
           <p className="text-xs mt-1">{accessError}</p>
         </div>
-      ) : loading && subTab !== 'permissions' ? (
+      ) : loading && subTab !== 'permissions' && subTab !== 'login-page' ? (
         <div className="bg-white border border-slate-200 rounded-lg p-12 text-center text-sm text-slate-500">
           Loading UI customization configuration...
         </div>
@@ -612,7 +652,165 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
                                 return next;
                               })
                             }
-                            className="px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900 border border-slate-200 rounded bg-white"
+                            className="px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900 border border-slate-200 rounded bg-white cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Left Sidebar Colors */}
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Left Sidebar Color Settings</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Customize sidebar background, menu text, icon tint, and active menu highlights.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftTheme((prev) => {
+                      const next = { ...prev };
+                      for (const f of SIDEBAR_COLOR_FIELDS) delete next[f.key];
+                      return next;
+                    })
+                  }
+                  className="px-2.5 py-1 text-xs font-medium border border-slate-200 rounded-md hover:bg-slate-50 text-slate-600 whitespace-nowrap cursor-pointer"
+                >
+                  Reset Sidebar Defaults
+                </button>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3.5">
+                {SIDEBAR_COLOR_FIELDS.map((field) => {
+                  const value = resolvedTheme[field.key];
+                  return (
+                    <div
+                      key={field.key}
+                      className="p-3 border border-slate-200 rounded-md bg-slate-50/50 space-y-2"
+                    >
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-800">{field.label}</label>
+                        <p className="text-[11px] text-slate-500 mt-0.5">{field.description}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={value}
+                          onChange={(e) =>
+                            setDraftTheme((prev) => ({ ...prev, [field.key]: e.target.value }))
+                          }
+                          aria-label={field.label}
+                          className="w-9 h-8 p-0.5 border border-slate-300 rounded bg-white cursor-pointer shrink-0"
+                        />
+                        <input
+                          type="text"
+                          value={draftTheme[field.key] ?? value}
+                          onChange={(e) => {
+                            const val = e.target.value.trim();
+                            if (/^#[0-9a-fA-F]{0,6}$/.test(val)) {
+                              setDraftTheme((prev) => ({ ...prev, [field.key]: val }));
+                            }
+                          }}
+                          placeholder={value}
+                          className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                        />
+                        {draftTheme[field.key] && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftTheme((prev) => {
+                                const next = { ...prev };
+                                delete next[field.key];
+                                return next;
+                              })
+                            }
+                            className="px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900 border border-slate-200 rounded bg-white cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Top Navigation Bar Colors */}
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Top Navigation Bar Color Settings</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Customize topbar background, text, icon colors, and topbar menu/popover colors.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftTheme((prev) => {
+                      const next = { ...prev };
+                      for (const f of TOPBAR_COLOR_FIELDS) delete next[f.key];
+                      return next;
+                    })
+                  }
+                  className="px-2.5 py-1 text-xs font-medium border border-slate-200 rounded-md hover:bg-slate-50 text-slate-600 whitespace-nowrap cursor-pointer"
+                >
+                  Reset Topbar Defaults
+                </button>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3.5">
+                {TOPBAR_COLOR_FIELDS.map((field) => {
+                  const value = resolvedTheme[field.key];
+                  return (
+                    <div
+                      key={field.key}
+                      className="p-3 border border-slate-200 rounded-md bg-slate-50/50 space-y-2"
+                    >
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-800">{field.label}</label>
+                        <p className="text-[11px] text-slate-500 mt-0.5">{field.description}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={value}
+                          onChange={(e) =>
+                            setDraftTheme((prev) => ({ ...prev, [field.key]: e.target.value }))
+                          }
+                          aria-label={field.label}
+                          className="w-9 h-8 p-0.5 border border-slate-300 rounded bg-white cursor-pointer shrink-0"
+                        />
+                        <input
+                          type="text"
+                          value={draftTheme[field.key] ?? value}
+                          onChange={(e) => {
+                            const val = e.target.value.trim();
+                            if (/^#[0-9a-fA-F]{0,6}$/.test(val)) {
+                              setDraftTheme((prev) => ({ ...prev, [field.key]: val }));
+                            }
+                          }}
+                          placeholder={value}
+                          className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                        />
+                        {draftTheme[field.key] && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftTheme((prev) => {
+                                const next = { ...prev };
+                                delete next[field.key];
+                                return next;
+                              })
+                            }
+                            className="px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900 border border-slate-200 rounded bg-white cursor-pointer"
                           >
                             Reset
                           </button>
@@ -631,7 +829,7 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
                   Typography Scale
                 </label>
                 <select
-                  value={resolvedTheme.fontScale}
+                  value={resolvedTheme.fontScale || 'standard'}
                   onChange={(e) =>
                     setDraftTheme((prev) => ({
                       ...prev,
@@ -650,7 +848,7 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
                   Corner Radius Style
                 </label>
                 <select
-                  value={resolvedTheme.borderRadius}
+                  value={resolvedTheme.borderRadius || 'standard'}
                   onChange={(e) =>
                     setDraftTheme((prev) => ({
                       ...prev,
@@ -685,47 +883,58 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
                 style={previewVars}
                 className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50"
               >
-                <div className="bg-white border-b border-slate-200 px-3.5 py-2.5 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+                <div className="ui-topbar border-b border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Menu className="w-3.5 h-3.5 shrink-0 ui-topbar-icon" />
                     {orgMeta?.logo_url ? (
                       <img
                         src={orgMeta.logo_url}
                         alt={orgMeta.name}
                         referrerPolicy="no-referrer"
-                        className="w-6 h-6 rounded object-cover border border-slate-200"
+                        className="w-6 h-6 rounded object-cover border border-slate-200 shrink-0"
                       />
                     ) : (
-                      <div className="w-6 h-6 rounded-md bg-blue-700 text-white flex items-center justify-center text-[11px] font-bold">
+                      <div className="w-6 h-6 rounded-md bg-blue-700 text-white flex items-center justify-center text-[11px] font-bold shrink-0">
                         E
                       </div>
                     )}
-                    <span className="text-xs font-bold text-slate-900">
+                    <span className="text-xs font-bold truncate ui-topbar-text">
                       {scope === 'institute' && orgMeta?.name
                         ? orgMeta.name
                         : draftTextOverrides['app.brandName'] || 'EduManage'}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="px-2.5 py-1 text-[11px] font-semibold bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
-                  >
-                    {draftTextOverrides['common.saveButton'] || 'Save'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Bell className="w-3.5 h-3.5 ui-topbar-icon" />
+                    <button
+                      type="button"
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                    >
+                      {draftTextOverrides['common.saveButton'] || 'Save'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="p-3.5 grid grid-cols-12 gap-3">
-                  <div className="col-span-5 bg-white border border-slate-200 rounded-md p-2 space-y-1">
-                    <div className="px-2 py-1.5 text-[11px] rounded-md bg-blue-50 text-blue-800 font-semibold truncate">
-                      {draftTextOverrides['nav.overview'] || 'Overview'}
+                  <div className="col-span-5 ui-sidebar border border-slate-200 rounded-md p-2 space-y-1">
+                    <div className="px-2 py-1.5 text-[11px] rounded-md font-semibold truncate flex items-center gap-1.5 ui-sidebar-item-active">
+                      <Palette className="w-3 h-3 shrink-0" />
+                      <span>{draftTextOverrides['nav.overview'] || 'Overview'}</span>
                     </div>
-                    <div className="px-2 py-1.5 text-[11px] rounded-md text-slate-600 hover:bg-slate-100 truncate">
-                      {draftTextOverrides['nav.finance'] || 'Accounts & Fees'}
+                    <div className="px-2 py-1.5 text-[11px] rounded-md truncate flex items-center gap-1.5 ui-sidebar-item">
+                      <Building2 className="w-3 h-3 shrink-0" />
+                      <span>{draftTextOverrides['nav.finance'] || 'Accounts & Fees'}</span>
                     </div>
-                    <div className="px-2 py-1.5 text-[11px] rounded-md text-slate-600 hover:bg-slate-100 truncate">
-                      {draftTextOverrides['nav.exams'] || 'Exams & Promotions'}
+                    <div className="px-2 py-1.5 text-[11px] rounded-md truncate flex items-center gap-1.5 ui-sidebar-item">
+                      <Type className="w-3 h-3 shrink-0" />
+                      <span>{draftTextOverrides['nav.exams'] || 'Exams & Promotions'}</span>
                     </div>
                   </div>
                   <div className="col-span-7 space-y-2.5">
+                    <div className="ui-topbar-menu border border-slate-200 rounded-md px-2.5 py-1.5 text-[11px] flex items-center justify-between">
+                      <span className="font-medium">Topbar Menu Preview</span>
+                      <span className="font-mono opacity-75">Exp: 2026-12-31</span>
+                    </div>
                     <div className="bg-white border border-slate-200 rounded-md p-3">
                       <p className="text-[11px] text-slate-500">
                         {draftTextOverrides['finance.cashGrandTotalLabel'] || 'Grand Total'}
@@ -863,7 +1072,7 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
             </table>
           </div>
         </div>
-      ) : (
+      ) : subTab === 'permissions' && mode === 'super_admin' ? (
         /* Academic Admin RBAC Permissions Panel (Super Admin only) */
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -974,7 +1183,10 @@ export function UiCustomizationSettings({ mode, organizations = [] }: UiCustomiz
             </div>
           )}
         </div>
-      )}
+      ) : null}
+
+      {subTab === 'login-page' && mode === 'super_admin' && <LoginPageCustomizationPanel />}
     </div>
   );
 }
+

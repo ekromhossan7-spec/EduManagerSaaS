@@ -4,6 +4,7 @@ import { DEFAULT_FIELD_PERMISSIONS, DEFAULT_GRADING_SCALE, execSql, queryAll, qu
 import {
   encryptSecret,
   FINANCE_ROLES,
+  getClientIp,
   logActivity,
   logAuditEvent,
   ORG_ADMIN_ROLES,
@@ -13,6 +14,7 @@ import {
   type AuthRequest,
 } from '../auth.ts';
 import { getTodayIsoDate, sanitizeText } from '../helpers.ts';
+import { upsertLedgerForPaymentTransaction } from '../ledger.ts';
 
 function generateTxnId(): string {
   const year = new Date().getFullYear();
@@ -480,6 +482,7 @@ export function registerFinanceRoutes(app: Express): void {
           previousValue: `disc:${due.discount_amount},late:${due.late_fee},status:${due.status}`,
           newValue: `disc:${discountAmount},late:${lateFee},status:${nextStatus}`,
           reason,
+          ipAddress: getClientIp(req),
         }, tx);
       });
 
@@ -692,6 +695,19 @@ export function registerFinanceRoutes(app: Express): void {
             itemSummaries.push(`${purposeMap.get(item.feePurposeId)}: ${item.amount}`);
           }
 
+          await upsertLedgerForPaymentTransaction(tx, {
+            organizationId: orgId,
+            transactionId: txnId,
+            entryDate: getTodayIsoDate(),
+            invoiceNumber,
+            studentName: targetStudent.full_name,
+            paymentMethod,
+            amount: grandTotal,
+            status: 'paid',
+            notes: itemSummaries.join('; '),
+            actorUserId: req.user!.id,
+          });
+
           await logAuditEvent(
             {
               organizationId: orgId,
@@ -705,6 +721,7 @@ export function registerFinanceRoutes(app: Express): void {
               previousValue: '',
               newValue: `BDT ${grandTotal} [${itemSummaries.join('; ')}]`,
               reason: notes || (paymentMethod === 'bank_transfer' ? 'Recorded bank deposit payment' : 'Counter cash collection'),
+              ipAddress: getClientIp(req),
             },
             tx
           );
@@ -794,6 +811,19 @@ export function registerFinanceRoutes(app: Express): void {
           );
         }
 
+        await upsertLedgerForPaymentTransaction(tx, {
+          organizationId: orgId,
+          transactionId: txnId,
+          entryDate: getTodayIsoDate(),
+          invoiceNumber,
+          studentName: targetStudent.full_name,
+          paymentMethod,
+          amount: actualTotal,
+          status: 'paid',
+          notes: notes || `Counter collection (${invoiceNumber})`,
+          actorUserId: req.user!.id,
+        });
+
         await logAuditEvent({
           organizationId: orgId,
           actor: req.user!,
@@ -806,6 +836,7 @@ export function registerFinanceRoutes(app: Express): void {
           previousValue: '',
           newValue: `BDT ${actualTotal}`,
           reason: notes || (paymentMethod === 'bank_transfer' ? 'Recorded bank deposit payment' : 'Counter cash payment'),
+          ipAddress: getClientIp(req),
         }, tx);
 
         return { txnId, internalTxnId, invoiceNumber, totalAmount: actualTotal };
@@ -1199,6 +1230,25 @@ export function registerFinanceRoutes(app: Express): void {
           );
         }
 
+        const studentRow = await queryOne<{ full_name: string }>(
+          'SELECT full_name FROM users WHERE id = ? AND organization_id = ?',
+          [txn.student_user_id, orgId],
+          tx
+        );
+
+        await upsertLedgerForPaymentTransaction(tx, {
+          organizationId: orgId,
+          transactionId,
+          entryDate: getTodayIsoDate(),
+          invoiceNumber: txn.invoice_number,
+          studentName: studentRow?.full_name || `Student #${txn.student_user_id}`,
+          paymentMethod: txn.payment_method,
+          amount: Number(txn.total_amount),
+          status: 'verified',
+          notes: `${txn.payment_method.toUpperCase()} verified (${gatewayTxnId})`,
+          actorUserId: req.user!.id,
+        });
+
         await logAuditEvent({
           organizationId: orgId,
           actor: req.user!,
@@ -1211,6 +1261,7 @@ export function registerFinanceRoutes(app: Express): void {
           previousValue: 'pending',
           newValue: `verified:${gatewayTxnId}`,
           reason: `${txn.payment_method.toUpperCase()} payment verified`,
+          ipAddress: getClientIp(req),
         }, tx);
       });
 
@@ -1240,10 +1291,12 @@ export function registerFinanceRoutes(app: Express): void {
       }
       const txn = await queryOne<{
         id: number;
+        student_user_id: number;
         internal_txn_id: string;
         gateway_txn_id: string;
         invoice_number: string;
         payment_method: string;
+        total_amount: number;
         status: string;
       }>('SELECT * FROM payment_transactions WHERE id = ? AND organization_id = ?', [transactionId, orgId]);
 
@@ -1291,6 +1344,25 @@ export function registerFinanceRoutes(app: Express): void {
           );
         }
 
+        const studentRow = await queryOne<{ full_name: string }>(
+          'SELECT full_name FROM users WHERE id = ? AND organization_id = ?',
+          [txn.student_user_id, orgId],
+          tx
+        );
+
+        await upsertLedgerForPaymentTransaction(tx, {
+          organizationId: orgId,
+          transactionId,
+          entryDate: getTodayIsoDate(),
+          invoiceNumber: txn.invoice_number,
+          studentName: studentRow?.full_name || `Student #${txn.student_user_id}`,
+          paymentMethod: txn.payment_method,
+          amount: Number(txn.total_amount),
+          status: 'verified',
+          notes: `Bank deposit verified (${bankRef})`,
+          actorUserId: req.user!.id,
+        });
+
         await logAuditEvent({
           organizationId: orgId,
           actor: req.user!,
@@ -1303,6 +1375,7 @@ export function registerFinanceRoutes(app: Express): void {
           previousValue: 'pending',
           newValue: `verified:${bankRef}`,
           reason: `${txn.payment_method.toUpperCase()} verified by accountant/admin`,
+          ipAddress: getClientIp(req),
         }, tx);
       });
 

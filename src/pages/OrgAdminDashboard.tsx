@@ -6,22 +6,28 @@ import {
   Calendar,
   ClipboardList,
   CreditCard,
+  FileSpreadsheet,
   GraduationCap,
+  Landmark,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
   Link2,
   Palette,
   Shield,
+  Tags,
+  UserCheck,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { UiCustomizationSettings } from '../components/customization/UiCustomizationSettings.tsx';
-import { AcademicManagement } from '../components/institution/AcademicManagement.tsx';
+import { AcademicManagement, type AcademicSection } from '../components/institution/AcademicManagement.tsx';
 import { AssignmentsModule } from '../components/institution/AssignmentsModule.tsx';
 import { ExaminationModule } from '../components/institution/ExaminationModule.tsx';
-import { FinanceModule } from '../components/institution/FinanceModule.tsx';
+import { FinanceModule, type FinanceTabId } from '../components/institution/FinanceModule.tsx';
 import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
-import { DataTable } from '../components/ui/DataTable.tsx';
+import { AnnouncementBanner } from '../components/ui/AnnouncementBanner.tsx';
 import { StatusText } from '../components/ui/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiConfig } from '../context/ThemeUiContext.tsx';
@@ -29,7 +35,6 @@ import { ApiError, apiFetch } from '../lib/api.ts';
 import type {
   AcademicSessionRecord,
   OrganizationRecord,
-  PlatformUserRecord,
   SubscriptionRecord,
 } from '../types/index.ts';
 import { ProfilePage } from './ProfilePage.tsx';
@@ -41,6 +46,44 @@ function formatBDT(amount: number): string {
   })}`;
 }
 
+const ACADEMIC_SECTIONS = new Set<string>([
+  'sessions',
+  'classes',
+  'sections',
+  'subjects',
+  'teacher-assignments',
+  'user-management',
+  'add-teacher-staff',
+  'student-admission',
+  'student-info',
+  'admission-management',
+  'guardians',
+]);
+
+const ACCOUNTANT_FINANCE_TAB_MAP: Record<string, FinanceTabId> = {
+  overview: 'overview',
+  'finance-ledger': 'ledger',
+  'finance-due-collection': 'due-collection',
+  'finance-dues': 'dues',
+  'finance-cash': 'cash',
+  'finance-transactions': 'transactions',
+  'finance-purposes': 'purposes',
+  'finance-income-expense': 'income-expense',
+  'finance-gateways': 'gateways',
+};
+
+const FINANCE_TO_SIDEBAR_TAB: Partial<Record<FinanceTabId, string>> = {
+  overview: 'overview',
+  ledger: 'finance-ledger',
+  'due-collection': 'finance-due-collection',
+  dues: 'finance-dues',
+  cash: 'finance-cash',
+  transactions: 'finance-transactions',
+  purposes: 'finance-purposes',
+  'income-expense': 'finance-income-expense',
+  gateways: 'finance-gateways',
+};
+
 export function OrgAdminDashboard() {
   const { user, addToast } = useAuth();
   const { t, logoUrl } = useUiConfig();
@@ -51,42 +94,91 @@ export function OrgAdminDashboard() {
   const canAcademicAdminCustomize = isAcademicAdmin && Boolean(user?.canCustomizeUi);
 
   const navItems: NavItem[] = useMemo(() => {
-    const items: NavItem[] = [{ id: 'overview', label: t('nav.overview', 'Overview'), icon: LayoutDashboard }];
+    if (isAccountant) {
+      return [
+        { id: 'overview', label: t('nav.overview', 'Overview'), icon: LayoutDashboard },
+        { id: 'finance-ledger', label: t('nav.ledger', 'Ledger'), icon: FileSpreadsheet },
+        {
+          id: 'finance-group',
+          label: t('nav.finance', 'Accounts & Fees'),
+          icon: Banknote,
+          children: [
+            { id: 'finance-due-collection', label: 'Student Due Collection' },
+            { id: 'finance-dues', label: 'Student Fees Due' },
+            { id: 'finance-cash', label: 'Counter Cash Collection' },
+            { id: 'finance-transactions', label: 'Transaction & Invoice' },
+          ],
+        },
+        { id: 'finance-purposes', label: t('nav.feePurposes', 'Fee Purpose & Structures'), icon: Tags },
+        { id: 'finance-income-expense', label: t('nav.incomeExpense', 'Income & Expense'), icon: Wallet },
+        { id: 'finance-gateways', label: t('nav.paymentSetup', 'Payment & Bank Setup'), icon: Landmark },
+        { id: 'governance', label: t('nav.noticesOnly', 'Notices'), icon: Shield },
+      ];
+    }
+
+    const items: NavItem[] = [
+      { id: 'overview', label: t('nav.overview', 'Overview'), icon: LayoutDashboard },
+    ];
+
     if (isAdmin || isAcademicAdmin) {
       items.push(
+        {
+          id: 'user-roles-group',
+          label: t('nav.userRoles', 'User & Roles'),
+          icon: Users,
+          children: [
+            { id: 'user-management', label: t('nav.userManagement', 'User Management') },
+            { id: 'add-teacher-staff', label: t('nav.addTeacherStaff', 'Add Teacher & Staff') },
+          ],
+        },
+        {
+          id: 'student-admission-group',
+          label: t('nav.studentAdmissionGroup', 'Student Admission'),
+          icon: GraduationCap,
+          children: [
+            { id: 'student-admission', label: t('nav.studentAdmission', 'Student Admission') },
+            { id: 'student-info', label: t('nav.studentInfo', 'Student Information') },
+            { id: 'admission-management', label: t('nav.admissionManagement', 'Admission Management') },
+          ],
+        },
+        { id: 'classes', label: t('nav.classManagement', 'Class Management'), icon: Layers },
+        { id: 'sections', label: t('nav.sectionManagement', 'Section Management'), icon: LayoutGrid },
+        { id: 'subjects', label: t('nav.subjectManagement', 'Subject Management'), icon: BookOpen },
+        { id: 'teacher-assignments', label: t('nav.teacherAssignment', 'Teacher Assignment'), icon: UserCheck },
         { id: 'sessions', label: t('nav.sessions', 'Academic Sessions'), icon: Calendar },
-        { id: 'classes', label: t('nav.classes', 'Classes & Sections'), icon: Layers },
-        { id: 'subjects', label: t('nav.subjects', 'Subjects & Teachers'), icon: BookOpen },
-        { id: 'users', label: t('nav.users', 'Admissions & Staff'), icon: Users },
         { id: 'guardians', label: t('nav.guardians', 'Guardian Links'), icon: Link2 },
         { id: 'exams', label: t('nav.exams', 'Exams & Promotions'), icon: Award },
         { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList }
       );
     }
-    if (isAdmin || isAccountant) {
+
+    if (isAdmin) {
       items.push({ id: 'finance', label: t('nav.finance', 'Accounts & Fees'), icon: Banknote });
     }
+
     items.push({
       id: 'governance',
-      label: isAccountant ? t('nav.noticesOnly', 'Notices') : t('nav.governance', 'Notices & Audit'),
+      label: t('nav.governance', 'Notices & Audit'),
       icon: Shield,
     });
+
     if (isAdmin) {
       items.push({ id: 'subscription', label: t('nav.subscription', 'Subscription'), icon: CreditCard });
     }
+
     if (canAcademicAdminCustomize) {
       items.push({ id: 'ui-customization', label: t('nav.uiCustomization', 'UI Customization'), icon: Palette });
     }
+
     return items;
   }, [isAdmin, isAcademicAdmin, isAccountant, canAcademicAdminCustomize, t]);
 
-  const [activeTab, setActiveTab] = useState(isAccountant ? 'finance' : 'overview');
+  const [activeTab, setActiveTab] = useState('overview');
   const [loading, setLoading] = useState(true);
 
   const [organization, setOrganization] = useState<OrganizationRecord | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
   const [activeSession, setActiveSession] = useState<AcademicSessionRecord | null>(null);
-  const [recentUsers, setRecentUsers] = useState<PlatformUserRecord[]>([]);
   const [stats, setStats] = useState({
     totalUsers: 0,
     totalTeachers: 0,
@@ -98,6 +190,10 @@ export function OrgAdminDashboard() {
   });
 
   const loadOverview = useCallback(async () => {
+    if (isAccountant) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch<{
@@ -105,19 +201,17 @@ export function OrgAdminDashboard() {
         subscription: SubscriptionRecord | null;
         activeSession: AcademicSessionRecord | null;
         stats: typeof stats;
-        recentUsers: PlatformUserRecord[];
       }>('/api/org/overview');
       setOrganization(res.organization);
       setSubscription(res.subscription);
       setActiveSession(res.activeSession);
       setStats(res.stats);
-      setRecentUsers(res.recentUsers || []);
     } catch (err) {
       addToast('error', 'Failed to load institution overview', err instanceof ApiError ? err.message : undefined);
     } finally {
       setLoading(false);
     }
-  }, [addToast]);
+  }, [isAccountant, addToast]);
 
   useEffect(() => {
     loadOverview();
@@ -135,10 +229,19 @@ export function OrgAdminDashboard() {
           ? 'Accounts & Finance'
           : 'Institution Admin';
 
-  const breadcrumbCurrent =
-    activeTab === 'profile'
-      ? 'Personal Profile'
-      : navItems.find((i) => i.id === activeTab)?.label || 'Overview';
+  const breadcrumbCurrent = useMemo(() => {
+    if (activeTab === 'profile') return 'Personal Profile';
+    for (const item of navItems) {
+      if (item.id === activeTab) return item.label;
+      if (item.children) {
+        const matched = item.children.find((c) => c.id === activeTab);
+        if (matched) return matched.label;
+      }
+    }
+    return 'Overview';
+  }, [activeTab, navItems]);
+
+  const accountantFinanceTab = isAccountant ? ACCOUNTANT_FINANCE_TAB_MAP[activeTab] : undefined;
 
   return (
     <DashboardLayout
@@ -150,23 +253,31 @@ export function OrgAdminDashboard() {
     >
       {activeTab === 'profile' ? (
         <ProfilePage />
-      ) : activeTab === 'sessions' ||
-        activeTab === 'classes' ||
-        activeTab === 'subjects' ||
-        activeTab === 'users' ||
-        activeTab === 'guardians' ? (
-        <AcademicManagement section={activeTab} />
-      ) : activeTab === 'exams' ? (
+      ) : isAccountant && accountantFinanceTab ? (
+        <FinanceModule
+          mode="admin"
+          externalTab={accountantFinanceTab}
+          hideInternalTabs
+          onRequestTabChange={(nextTab) => {
+            const targetSidebarTab = FINANCE_TO_SIDEBAR_TAB[nextTab];
+            if (targetSidebarTab) {
+              setActiveTab(targetSidebarTab);
+            }
+          }}
+        />
+      ) : !isAccountant && ACADEMIC_SECTIONS.has(activeTab) ? (
+        <AcademicManagement section={activeTab as AcademicSection} />
+      ) : !isAccountant && activeTab === 'exams' ? (
         <ExaminationModule />
-      ) : activeTab === 'assignments' ? (
+      ) : !isAccountant && activeTab === 'assignments' ? (
         <AssignmentsModule />
-      ) : activeTab === 'finance' ? (
+      ) : isAdmin && activeTab === 'finance' ? (
         <FinanceModule mode="admin" />
       ) : activeTab === 'governance' ? (
         <GovernanceModule initialTab="notices" noticesOnly={isAccountant} />
       ) : activeTab === 'ui-customization' && canAcademicAdminCustomize ? (
         <UiCustomizationSettings mode="academic_admin" />
-      ) : activeTab === 'subscription' ? (
+      ) : isAdmin && activeTab === 'subscription' ? (
         <div className="space-y-6 max-w-4xl">
           <div>
             <h1 className="text-2xl font-semibold text-slate-900">Subscription Plan</h1>
@@ -274,13 +385,15 @@ export function OrgAdminDashboard() {
               <button
                 type="button"
                 onClick={() => setActiveTab('governance')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Shield className="w-3.5 h-3.5" />
                 <span>{t('dashboard.settingsShortcut', 'Institution Settings & Privacy')}</span>
               </button>
             )}
           </div>
+
+          {(isAdmin || isAcademicAdmin) && <AnnouncementBanner />}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-lg p-5">
@@ -325,7 +438,7 @@ export function OrgAdminDashboard() {
               <p className="text-2xl font-semibold font-mono text-slate-900 tabular-nums mt-2">
                 {loading ? '—' : formatBDT(stats.totalPendingDues)}
               </p>
-              <p className="text-xs text-slate-500 mt-1">Unpaid & partial student balances</p>
+              <p className="text-xs text-slate-500 mt-1">Unpaid &amp; partial student balances</p>
             </div>
           </div>
 
@@ -368,84 +481,48 @@ export function OrgAdminDashboard() {
                   {t('dashboard.quickWorkflowsTitle', 'Quick Workflows')}
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Jump straight into admissions, examinations, or fee collection.
+                  Jump straight into student admissions, examinations, user management, or fee collection.
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-2 mt-4">
                 {(isAdmin || isAcademicAdmin) && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('users')}
-                    className="w-full px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors text-left"
+                    onClick={() => setActiveTab('student-admission')}
+                    className="w-full px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors text-left cursor-pointer"
                   >
-                    Student Admissions & Staff Directory →
+                    Student Admission &amp; Enrollment →
+                  </button>
+                )}
+                {(isAdmin || isAcademicAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('user-management')}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left cursor-pointer"
+                  >
+                    User &amp; Role Management →
                   </button>
                 )}
                 {(isAdmin || isAcademicAdmin) && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('exams')}
-                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left"
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left cursor-pointer"
                   >
-                    Examinations, Result Approval & Promotions →
+                    Examinations, Result Approval &amp; Promotions →
                   </button>
                 )}
-                {(isAdmin || isAccountant) && (
+                {isAdmin && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('finance')}
-                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left"
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left cursor-pointer"
                   >
-                    Monthly Dues & Cash/Online Collection →
+                    Monthly Dues &amp; Cash/Online Collection →
                   </button>
                 )}
               </div>
             </div>
-          </div>
-
-          <div className="space-y-3">
-            <h2 className="text-base font-semibold text-slate-900">
-              {t('dashboard.recentAccountsTitle', 'Recent Institution Accounts')}
-            </h2>
-            <DataTable
-              data={recentUsers}
-              columns={[
-                {
-                  key: 'name',
-                  header: 'Full Name',
-                  render: (r) => (
-                    <div>
-                      <p className="font-medium text-slate-900">{r.full_name}</p>
-                      <p className="text-xs text-slate-500">{r.email}</p>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'role',
-                  header: 'Role',
-                  render: (r) => <span className="text-xs font-medium text-slate-700">{r.role_display}</span>,
-                },
-                {
-                  key: 'status',
-                  header: 'Status',
-                  render: (r) => <StatusText status={r.status} />,
-                },
-                {
-                  key: 'created',
-                  header: 'Added',
-                  align: 'right',
-                  render: (r) => (
-                    <span className="font-mono text-xs tabular-nums text-slate-500">
-                      {r.created_at.slice(0, 10)}
-                    </span>
-                  ),
-                },
-              ]}
-              keyExtractor={(r) => r.id}
-              loading={loading}
-              emptyTitle="No users yet"
-              emptyDescription="Create staff, teachers, students, or guardians to populate your directory."
-            />
           </div>
         </div>
       )}

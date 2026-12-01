@@ -1,34 +1,45 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   Building2,
+  Calendar,
   CheckCircle2,
+  ChevronRight,
   CreditCard,
+  Download,
   Edit3,
   Eye,
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
+  Megaphone,
   Palette,
   Plus,
+  Printer,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
+import { PlatformAnnouncementsManager } from '../components/customization/PlatformAnnouncementsManager.tsx';
 import { UiCustomizationSettings } from '../components/customization/UiCustomizationSettings.tsx';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
 import { BulkImportModal, CsvExportButton } from '../components/ui/BulkCsvTools.tsx';
 import { DataTable, type ColumnDef } from '../components/ui/DataTable.tsx';
 import { ConfirmDialog, Modal } from '../components/ui/Modal.tsx';
+import { PrintReportModal } from '../components/ui/PrintReportModal.tsx';
 import { StatusText } from '../components/ui/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import type { CsvColumnDef } from '../lib/csv.ts';
+import { exportToExcelXls } from '../lib/excel.ts';
 import { BRAND_COLOR_PRESETS } from '../lib/uiRegistry.ts';
 import type {
   ActivityLogRecord,
+  AuditLogRecord,
   OrganizationRecord,
   PlatformUserRecord,
   RoleName,
@@ -38,11 +49,40 @@ import type {
 } from '../types/index.ts';
 import { ProfilePage } from './ProfilePage.tsx';
 
+function toIsoDate(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function getAuditPresetRange(preset: 'today' | 'yesterday' | 'week' | 'month'): {
+  specificDate: string;
+  dateFrom: string;
+  dateTo: string;
+} {
+  const now = new Date();
+  const today = toIsoDate(now);
+  if (preset === 'today') return { specificDate: today, dateFrom: '', dateTo: '' };
+  if (preset === 'yesterday') {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    return { specificDate: toIsoDate(y), dateFrom: '', dateTo: '' };
+  }
+  if (preset === 'week') {
+    const start = new Date(now);
+    const day = start.getDay();
+    const diff = day === 0 ? 6 : day - 1;
+    start.setDate(start.getDate() - diff);
+    return { specificDate: '', dateFrom: toIsoDate(start), dateTo: today };
+  }
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  return { specificDate: '', dateFrom: toIsoDate(monthStart), dateTo: today };
+}
+
 const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard },
   { id: 'organizations', label: 'Institutions', icon: Building2 },
   { id: 'users', label: 'Platform Users & Roles', icon: Users },
   { id: 'subscriptions', label: 'Subscriptions & Plans', icon: CreditCard },
+  { id: 'announcements', label: 'Institution Notes & Announcements', icon: Megaphone },
   { id: 'ui-customization', label: 'UI Customization', icon: Palette },
   { id: 'activity', label: 'Platform Logs', icon: Activity },
 ];
@@ -66,6 +106,7 @@ export function SuperAdminDashboard() {
   const [plans, setPlans] = useState<SubscriptionPlanRecord[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
   const [platformLogs, setPlatformLogs] = useState<ActivityLogRecord[]>([]);
+  const [platformAuditLogs, setPlatformAuditLogs] = useState<AuditLogRecord[]>([]);
 
   // Filters
   const [orgSearch, setOrgSearch] = useState('');
@@ -75,8 +116,29 @@ export function SuperAdminDashboard() {
   const [userRoleFilter, setUserRoleFilter] = useState('all');
   const [userOrgFilter, setUserOrgFilter] = useState('all');
   const [userStatusFilter, setUserStatusFilter] = useState('all');
+  const [userInstSearch, setUserInstSearch] = useState('');
+  const [userInstStatus, setUserInstStatus] = useState('all');
+
   const [subTab, setSubTab] = useState<'orgs' | 'plans'>('orgs');
   const [subSearch, setSubSearch] = useState('');
+  const [subDateField, setSubDateField] = useState<'expiry_date' | 'start_date'>('expiry_date');
+  const [subSpecificDate, setSubSpecificDate] = useState('');
+  const [subDateFrom, setSubDateFrom] = useState('');
+  const [subDateTo, setSubDateTo] = useState('');
+  const [subStatusFilter, setSubStatusFilter] = useState<'all' | 'active' | 'expiring_soon' | 'expired' | 'suspended'>('all');
+  const [subPreset, setSubPreset] = useState<'all' | 'today' | 'expiring_soon' | 'expired' | 'active' | 'specific' | 'custom'>('all');
+
+  // Platform Logs / Audit Filters
+  const [logMode, setLogMode] = useState<'audit' | 'activity'>('audit');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditOrgFilter, setAuditOrgFilter] = useState('all');
+  const [auditModuleFilter, setAuditModuleFilter] = useState('all');
+  const [auditActionFilter, setAuditActionFilter] = useState('all');
+  const [auditSpecificDate, setAuditSpecificDate] = useState('');
+  const [auditDateFrom, setAuditDateFrom] = useState('');
+  const [auditDateTo, setAuditDateTo] = useState('');
+  const [auditPreset, setAuditPreset] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'specific' | 'custom'>('all');
+  const [printPlatformLogsOpen, setPrintPlatformLogsOpen] = useState(false);
 
   // Org Modals
   const [orgModalOpen, setOrgModalOpen] = useState(false);
@@ -112,6 +174,7 @@ export function SuperAdminDashboard() {
   const [userForm, setUserForm] = useState({
     fullName: '',
     email: '',
+    mobile: '',
     password: '',
     role: 'org_owner' as RoleName,
     organizationId: '',
@@ -146,10 +209,43 @@ export function SuperAdminDashboard() {
 
   const [saving, setSaving] = useState(false);
 
+  const loadPlatformAuditLogs = useCallback(async () => {
+    try {
+      const qs = new URLSearchParams();
+      if (auditSearch.trim()) qs.set('search', auditSearch.trim());
+      if (auditOrgFilter !== 'all') qs.set('organizationId', auditOrgFilter);
+      if (auditModuleFilter !== 'all') qs.set('module', auditModuleFilter);
+      if (auditActionFilter !== 'all') qs.set('actionType', auditActionFilter);
+      if (auditSpecificDate) qs.set('specificDate', auditSpecificDate);
+      if (!auditSpecificDate && auditDateFrom) qs.set('dateFrom', auditDateFrom);
+      if (!auditSpecificDate && auditDateTo) qs.set('dateTo', auditDateTo);
+      const res = await apiFetch<{ auditLogs: AuditLogRecord[] }>(`/api/super-admin/audit-logs?${qs.toString()}`);
+      setPlatformAuditLogs(res.auditLogs || []);
+    } catch (err) {
+      addToast('error', 'Failed to load platform audit logs', err instanceof ApiError ? err.message : undefined);
+    }
+  }, [addToast, auditSearch, auditOrgFilter, auditModuleFilter, auditActionFilter, auditSpecificDate, auditDateFrom, auditDateTo]);
+
+  const loadSubscriptionsFiltered = useCallback(async () => {
+    try {
+      const qs = new URLSearchParams();
+      qs.set('dateField', subDateField);
+      if (subSearch.trim()) qs.set('search', subSearch.trim());
+      if (subStatusFilter !== 'all') qs.set('status', subStatusFilter);
+      if (subSpecificDate) qs.set('specificDate', subSpecificDate);
+      if (!subSpecificDate && subDateFrom) qs.set('dateFrom', subDateFrom);
+      if (!subSpecificDate && subDateTo) qs.set('dateTo', subDateTo);
+      const res = await apiFetch<{ subscriptions: SubscriptionRecord[] }>(`/api/super-admin/subscriptions?${qs.toString()}`);
+      setSubscriptions(res.subscriptions || []);
+    } catch (err) {
+      addToast('error', 'Failed to load subscriptions', err instanceof ApiError ? err.message : undefined);
+    }
+  }, [addToast, subDateField, subSearch, subStatusFilter, subSpecificDate, subDateFrom, subDateTo]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [overviewRes, orgsRes, usersRes, rolesRes, plansRes, subsRes, logsRes] = await Promise.all([
+      const [overviewRes, orgsRes, usersRes, rolesRes, plansRes, subsRes, logsRes, auditRes] = await Promise.all([
         apiFetch<{ stats: typeof stats }>('/api/super-admin/overview'),
         apiFetch<{ organizations: OrganizationRecord[] }>('/api/super-admin/organizations'),
         apiFetch<{ users: PlatformUserRecord[] }>('/api/super-admin/users'),
@@ -157,6 +253,7 @@ export function SuperAdminDashboard() {
         apiFetch<{ plans: SubscriptionPlanRecord[] }>('/api/super-admin/plans'),
         apiFetch<{ subscriptions: SubscriptionRecord[] }>('/api/super-admin/subscriptions'),
         apiFetch<{ logs: ActivityLogRecord[] }>('/api/super-admin/activity-logs'),
+        apiFetch<{ auditLogs: AuditLogRecord[] }>('/api/super-admin/audit-logs'),
       ]);
       setStats(overviewRes.stats);
       setOrganizations(orgsRes.organizations);
@@ -165,6 +262,7 @@ export function SuperAdminDashboard() {
       setPlans(plansRes.plans);
       setSubscriptions(subsRes.subscriptions);
       setPlatformLogs(logsRes.logs);
+      setPlatformAuditLogs(auditRes.auditLogs || []);
     } catch (err) {
       addToast('error', 'Failed to load platform data', err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -176,6 +274,18 @@ export function SuperAdminDashboard() {
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    if (activeTab === 'subscriptions') {
+      loadSubscriptionsFiltered();
+    }
+  }, [activeTab, loadSubscriptionsFiltered]);
+
+  useEffect(() => {
+    if (activeTab === 'activity') {
+      loadPlatformAuditLogs();
+    }
+  }, [activeTab, loadPlatformAuditLogs]);
+
   const filteredOrgs = organizations.filter((o) => {
     const q = orgSearch.toLowerCase().trim();
     const matchesQ =
@@ -185,12 +295,26 @@ export function SuperAdminDashboard() {
     return matchesQ && matchesStatus && matchesType;
   });
 
+  const filteredUserInstitutions = organizations.filter((o) => {
+    const q = userInstSearch.toLowerCase().trim();
+    const matchesQ =
+      !q || o.name.toLowerCase().includes(q) || o.code.toLowerCase().includes(q) || o.email.toLowerCase().includes(q);
+    const matchesStatus = userInstStatus === 'all' || o.status === userInstStatus;
+    return matchesQ && matchesStatus;
+  });
+
+  const selectedUserInstitution =
+    userOrgFilter !== 'all' && userOrgFilter !== 'platform'
+      ? organizations.find((o) => String(o.id) === userOrgFilter) || null
+      : null;
+
   const filteredUsers = users.filter((u) => {
     const q = userSearch.toLowerCase().trim();
     const matchesQ =
       !q ||
       u.full_name.toLowerCase().includes(q) ||
       u.email.toLowerCase().includes(q) ||
+      (u.mobile || '').toLowerCase().includes(q) ||
       (u.organization_name || '').toLowerCase().includes(q);
     const matchesRole = userRoleFilter === 'all' || u.role === userRoleFilter;
     const matchesOrg =
@@ -200,15 +324,7 @@ export function SuperAdminDashboard() {
     return matchesQ && matchesRole && matchesOrg && matchesStatus;
   });
 
-  const filteredSubs = subscriptions.filter((s) => {
-    const q = subSearch.toLowerCase().trim();
-    if (!q) return true;
-    return (
-      (s.organization_name || '').toLowerCase().includes(q) ||
-      (s.organization_code || '').toLowerCase().includes(q) ||
-      (s.plan_name || '').toLowerCase().includes(q)
-    );
-  });
+  const filteredSubs = subscriptions;
 
   const openCreateOrg = () => {
     setEditingOrg(null);
@@ -235,16 +351,16 @@ export function SuperAdminDashboard() {
   const openEditOrg = (org: OrganizationRecord) => {
     setEditingOrg(org);
     setOrgForm({
-      name: org.name,
-      code: org.code,
-      email: org.email,
+      name: org.name || '',
+      code: org.code || '',
+      email: org.email || '',
       phone: org.phone || '',
       address: org.address || '',
       institutionType: org.institution_type || 'school',
       website: org.website || '',
       logoUrl: org.logo_url || '',
       brandColor: org.brand_color || '#1d4ed8',
-      status: org.status,
+      status: org.status || 'active',
       planId: org.plan_id ? String(org.plan_id) : '',
       ownerName: '',
       ownerEmail: '',
@@ -371,12 +487,20 @@ export function SuperAdminDashboard() {
 
   const openCreateUser = () => {
     setEditingUser(null);
+    const isPlatformScope = userOrgFilter === 'platform';
+    const preselectedOrgId =
+      userOrgFilter !== 'all' && userOrgFilter !== 'platform'
+        ? userOrgFilter
+        : organizations[0]
+          ? String(organizations[0].id)
+          : '';
     setUserForm({
       fullName: '',
       email: '',
+      mobile: '',
       password: '',
-      role: 'org_owner',
-      organizationId: organizations[0] ? String(organizations[0].id) : '',
+      role: isPlatformScope ? 'super_admin' : 'org_owner',
+      organizationId: isPlatformScope ? '' : preselectedOrgId,
       status: 'active',
     });
     setUserModalOpen(true);
@@ -385,12 +509,13 @@ export function SuperAdminDashboard() {
   const openEditUser = (u: PlatformUserRecord) => {
     setEditingUser(u);
     setUserForm({
-      fullName: u.full_name,
-      email: u.email,
+      fullName: u.full_name || '',
+      email: u.email || '',
+      mobile: u.mobile || '',
       password: '',
-      role: u.role,
+      role: u.role || 'student',
       organizationId: u.organization_id ? String(u.organization_id) : '',
-      status: u.status,
+      status: u.status || 'active',
     });
     setUserModalOpen(true);
   };
@@ -405,6 +530,7 @@ export function SuperAdminDashboard() {
           body: JSON.stringify({
             fullName: userForm.fullName,
             email: userForm.email,
+            mobile: userForm.mobile,
             role: userForm.role,
             organizationId: userForm.role === 'super_admin' ? null : Number(userForm.organizationId),
             status: userForm.status,
@@ -417,6 +543,7 @@ export function SuperAdminDashboard() {
           body: JSON.stringify({
             fullName: userForm.fullName,
             email: userForm.email,
+            mobile: userForm.mobile,
             password: userForm.password,
             role: userForm.role,
             organizationId: userForm.role === 'super_admin' ? null : Number(userForm.organizationId),
@@ -697,7 +824,7 @@ export function SuperAdminDashboard() {
   const userColumns: ColumnDef<PlatformUserRecord>[] = [
     {
       key: 'name',
-      header: 'User',
+      header: 'User Name & Email',
       render: (r) => (
         <div>
           <p className="font-medium text-slate-900">{r.full_name}</p>
@@ -706,27 +833,37 @@ export function SuperAdminDashboard() {
       ),
     },
     {
+      key: 'mobile',
+      header: 'Mobile Number',
+      render: (r) => <span className="font-mono text-xs text-slate-600 tabular-nums">{r.mobile || '—'}</span>,
+    },
+    {
       key: 'role',
-      header: 'Role',
+      header: 'Assigned Role',
       render: (r) => <span className="text-xs font-medium text-slate-800">{r.role_display}</span>,
     },
     {
-      key: 'org',
-      header: 'Institution',
-      render: (r) =>
-        r.organization_name ? (
-          <div>
-            <p className="text-sm text-slate-800">{r.organization_name}</p>
-            <p className="text-xs font-mono text-slate-400">{r.organization_code}</p>
-          </div>
-        ) : (
-          <span className="text-xs text-slate-500">Platform Global</span>
-        ),
+      key: 'status',
+      header: 'Account Status',
+      render: (r) => <StatusText status={r.status} />,
     },
     {
-      key: 'status',
-      header: 'Status',
-      render: (r) => <StatusText status={r.status} />,
+      key: 'created',
+      header: 'Registered',
+      render: (r) => (
+        <span className="font-mono text-xs tabular-nums text-slate-500">
+          {r.created_at ? r.created_at.slice(0, 10) : '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'lastLogin',
+      header: 'Last Login',
+      render: (r) => (
+        <span className="font-mono text-xs tabular-nums text-slate-500">
+          {r.last_login_at ? r.last_login_at.slice(0, 16).replace('T', ' ') : 'Never'}
+        </span>
+      ),
     },
     {
       key: 'actions',
@@ -804,17 +941,36 @@ export function SuperAdminDashboard() {
     },
     {
       key: 'dates',
-      header: 'Term',
+      header: 'Start → Expiry',
       render: (r) => (
-        <span className="text-xs font-mono tabular-nums text-slate-600">
-          {r.start_date || '—'} → {r.expiry_date || '—'}
-        </span>
+        <div>
+          <span className="text-xs font-mono tabular-nums text-slate-700">
+            {r.start_date || '—'} → {r.expiry_date || '—'}
+          </span>
+          {r.days_remaining !== null && r.days_remaining !== undefined && (
+            <p
+              className={`text-[11px] font-mono tabular-nums mt-0.5 ${
+                r.days_remaining < 0
+                  ? 'text-red-600 font-semibold'
+                  : r.days_remaining <= 7
+                    ? 'text-amber-700 font-semibold'
+                    : 'text-slate-400'
+              }`}
+            >
+              {r.days_remaining < 0
+                ? `${Math.abs(r.days_remaining)} day(s) overdue`
+                : r.days_remaining === 0
+                  ? 'Expires today'
+                  : `${r.days_remaining} day(s) remaining`}
+            </p>
+          )}
+        </div>
       ),
     },
     {
       key: 'status',
       header: 'Status',
-      render: (r) => <StatusText status={r.subscription_status || 'inactive'} />,
+      render: (r) => <StatusText status={r.computed_status || r.subscription_status || 'inactive'} />,
     },
     {
       key: 'actions',
@@ -859,6 +1015,194 @@ export function SuperAdminDashboard() {
       render: (r) => <span className="text-xs text-slate-600">{r.details}</span>,
     },
   ];
+
+  const platformAuditColumns: ColumnDef<AuditLogRecord>[] = [
+    {
+      key: 'id',
+      header: 'Activity ID',
+      render: (r) => <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">AUD-{r.id}</span>,
+    },
+    {
+      key: 'time',
+      header: 'Date & Time',
+      render: (r) => <span className="font-mono text-xs tabular-nums text-slate-600">{r.created_at.slice(0, 19).replace('T', ' ')}</span>,
+    },
+    {
+      key: 'org',
+      header: 'Institution',
+      render: (r) =>
+        r.organization_name ? (
+          <div>
+            <p className="text-xs font-medium text-slate-900">{r.organization_name}</p>
+            <p className="text-[11px] font-mono text-slate-400">{r.organization_code}</p>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-500">Platform Global</span>
+        ),
+    },
+    {
+      key: 'actor',
+      header: 'Actor & IP',
+      render: (r) => (
+        <div>
+          <p className="text-xs font-medium text-slate-900">{r.actor_name}</p>
+          <p className="text-xs text-slate-500 capitalize">
+            {r.actor_role.replace(/_/g, ' ')}
+            {r.ip_address ? <span className="font-mono text-slate-400"> · {r.ip_address}</span> : ''}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'action',
+      header: 'Module · Action',
+      render: (r) => (
+        <div>
+          <p className="text-xs font-semibold text-slate-900">
+            {r.module} · {r.action_type}
+          </p>
+          <p className="text-xs text-slate-500">
+            {r.entity_type} #{r.entity_id} {r.entity_label ? `(${r.entity_label})` : ''}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'diff',
+      header: 'Field Change',
+      render: (r) => (
+        <div className="text-xs">
+          <p className="font-mono text-slate-700">{r.field_name || '—'}</p>
+          <p className="text-slate-500">
+            <span className="line-through text-red-600">{r.previous_value || '—'}</span>
+            {' → '}
+            <span className="text-emerald-700 font-medium">{r.new_value || '—'}</span>
+          </p>
+        </div>
+      ),
+    },
+  ];
+
+  const applySubPreset = (preset: 'today' | 'expiring_soon' | 'expired' | 'active') => {
+    const today = toIsoDate(new Date());
+    setSubPreset(preset);
+    if (preset === 'today') {
+      setSubDateField('expiry_date');
+      setSubSpecificDate(today);
+      setSubDateFrom('');
+      setSubDateTo('');
+      setSubStatusFilter('all');
+    } else if (preset === 'expiring_soon') {
+      const nextWeek = new Date();
+      nextWeek.setDate(nextWeek.getDate() + 7);
+      setSubDateField('expiry_date');
+      setSubSpecificDate('');
+      setSubDateFrom(today);
+      setSubDateTo(toIsoDate(nextWeek));
+      setSubStatusFilter('expiring_soon');
+    } else if (preset === 'expired') {
+      setSubSpecificDate('');
+      setSubDateFrom('');
+      setSubDateTo('');
+      setSubStatusFilter('expired');
+    } else {
+      setSubSpecificDate('');
+      setSubDateFrom('');
+      setSubDateTo('');
+      setSubStatusFilter('active');
+    }
+  };
+
+  const resetSubFilters = () => {
+    setSubPreset('all');
+    setSubDateField('expiry_date');
+    setSubSpecificDate('');
+    setSubDateFrom('');
+    setSubDateTo('');
+    setSubStatusFilter('all');
+    setSubSearch('');
+  };
+
+  const applyAuditPreset = (preset: 'today' | 'yesterday' | 'week' | 'month') => {
+    const range = getAuditPresetRange(preset);
+    setAuditPreset(preset);
+    setAuditSpecificDate(range.specificDate);
+    setAuditDateFrom(range.dateFrom);
+    setAuditDateTo(range.dateTo);
+  };
+
+  const resetAuditFilters = () => {
+    setAuditPreset('all');
+    setAuditSpecificDate('');
+    setAuditDateFrom('');
+    setAuditDateTo('');
+    setAuditOrgFilter('all');
+    setAuditModuleFilter('all');
+    setAuditActionFilter('all');
+    setAuditSearch('');
+  };
+
+  const auditDateRangeLabel = auditSpecificDate
+    ? `Date: ${auditSpecificDate}`
+    : auditDateFrom || auditDateTo
+      ? `Range: ${auditDateFrom || 'Start'} to ${auditDateTo || 'Today'}`
+      : 'All Available Dates';
+
+  const handleExportPlatformLogsExcel = () => {
+    if (logMode === 'audit') {
+      exportToExcelXls({
+        filename: `platform-audit-logs-${toIsoDate(new Date())}.xls`,
+        sheetName: 'Platform Audit Logs',
+        title: 'EduManage SaaS — Platform Audit Log Report',
+        subtitle: `Filter: ${auditDateRangeLabel} | Generated: ${new Date().toLocaleString()}`,
+        columns: [
+          'Activity ID',
+          'Date & Time',
+          'Institution',
+          'User Name',
+          'Role',
+          'IP Address',
+          'Module',
+          'Action',
+          'Entity',
+          'Field',
+          'Previous Value',
+          'New Value',
+        ],
+        rows: platformAuditLogs.map((r) => [
+          `AUD-${r.id}`,
+          r.created_at.slice(0, 19).replace('T', ' '),
+          r.organization_name || 'Platform Global',
+          r.actor_name,
+          r.actor_role.replace(/_/g, ' '),
+          r.ip_address || '—',
+          r.module,
+          r.action_type,
+          `${r.entity_type} #${r.entity_id}${r.entity_label ? ` (${r.entity_label})` : ''}`,
+          r.field_name || '—',
+          r.previous_value || '—',
+          r.new_value || '—',
+        ]),
+      });
+    } else {
+      exportToExcelXls({
+        filename: `platform-activity-logs-${toIsoDate(new Date())}.xls`,
+        sheetName: 'Platform Activity',
+        title: 'EduManage SaaS — Platform Activity Logs',
+        subtitle: `Generated: ${new Date().toLocaleString()}`,
+        columns: ['ID', 'Timestamp', 'Actor', 'Role', 'Action', 'Details'],
+        rows: platformLogs.map((r) => [
+          `ACT-${r.id}`,
+          r.created_at,
+          r.actor_name,
+          r.actor_role.replace(/_/g, ' '),
+          r.action,
+          r.details || '',
+        ]),
+      });
+    }
+    addToast('success', 'Excel Export Ready', 'Filtered platform logs downloaded.');
+  };
 
   const breadcrumbCurrent =
     activeTab === 'profile'
@@ -954,7 +1298,7 @@ export function SuperAdminDashboard() {
             filters={
               <>
                 <select
-                  value={orgTypeFilter}
+                  value={orgTypeFilter ?? 'all'}
                   onChange={(e) => setOrgTypeFilter(e.target.value)}
                   className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
                 >
@@ -965,7 +1309,7 @@ export function SuperAdminDashboard() {
                   <option value="other">Other</option>
                 </select>
                 <select
-                  value={orgStatusFilter}
+                  value={orgStatusFilter ?? 'all'}
                   onChange={(e) => setOrgStatusFilter(e.target.value)}
                   className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
                 >
@@ -991,60 +1335,227 @@ export function SuperAdminDashboard() {
         </div>
       ) : activeTab === 'users' ? (
         <div className="space-y-5">
-          <div>
-            <h1 className="text-2xl font-semibold text-slate-900">Platform Users &amp; Role Control</h1>
-            <p className="text-sm text-slate-500 mt-1">
-              Manage platform-wide user accounts, 8-role assignments, institution links, and password resets.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-semibold text-slate-900">Platform Users &amp; Role Control</h1>
+              <p className="text-sm text-slate-500 mt-1">
+                {userOrgFilter === 'all'
+                  ? 'Select an institution below to inspect and manage its user directory and role assignments.'
+                  : userOrgFilter === 'platform'
+                    ? 'Viewing platform-level Super Admin accounts.'
+                    : `Showing users belonging strictly to ${selectedUserInstitution?.name || 'selected institution'}.`}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {userOrgFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserOrgFilter('all');
+                    setUserSearch('');
+                    setUserRoleFilter('all');
+                    setUserStatusFilter('all');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>All Institutions</span>
+                </button>
+              )}
+              <select
+                value={userOrgFilter ?? 'all'}
+                onChange={(e) => {
+                  setUserOrgFilter(e.target.value);
+                  setUserSearch('');
+                  setUserRoleFilter('all');
+                  setUserStatusFilter('all');
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+              >
+                <option value="all">All Institutions</option>
+                <option value="platform">Platform Global (Super Admins)</option>
+                {organizations.map((org) => (
+                  <option key={org.id} value={String(org.id)}>
+                    {org.name} ({org.code})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <DataTable
-            data={filteredUsers}
-            columns={userColumns}
-            keyExtractor={(r) => r.id}
-            loading={loading}
-            searchValue={userSearch}
-            onSearchChange={setUserSearch}
-            searchPlaceholder="Search users by name, email, or institution..."
-            filters={
-              <>
-                <select
-                  value={userRoleFilter}
-                  onChange={(e) => setUserRoleFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
-                >
-                  <option value="all">All Roles</option>
-                  {roles.map((role) => (
-                    <option key={role.id} value={role.name}>
-                      {role.display_name}
-                    </option>
+          {userOrgFilter === 'all' ? (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <input
+                  type="text"
+                  value={userInstSearch}
+                  onChange={(e) => setUserInstSearch(e.target.value)}
+                  placeholder="Search registered institutions by name, code, or email..."
+                  className="w-full sm:max-w-sm px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={userInstStatus ?? 'all'}
+                    onChange={(e) => setUserInstStatus(e.target.value)}
+                    className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setUserOrgFilter('platform')}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap"
+                  >
+                    View Platform Global Admins
+                  </button>
+                </div>
+              </div>
+
+              {loading ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="h-32 bg-white border border-slate-200 rounded-lg animate-pulse" />
+                  <div className="h-32 bg-white border border-slate-200 rounded-lg animate-pulse" />
+                  <div className="h-32 bg-white border border-slate-200 rounded-lg animate-pulse" />
+                </div>
+              ) : filteredUserInstitutions.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-lg p-10 text-center">
+                  <Building2 className="w-8 h-8 text-slate-300 mx-auto" />
+                  <p className="text-sm font-medium text-slate-900 mt-3">No matching institutions</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Register an institution first or adjust your search filter.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredUserInstitutions.map((org) => (
+                    <button
+                      key={org.id}
+                      type="button"
+                      onClick={() => {
+                        setUserOrgFilter(String(org.id));
+                        setUserSearch('');
+                        setUserRoleFilter('all');
+                        setUserStatusFilter('all');
+                      }}
+                      className="bg-white border border-slate-200 hover:border-blue-500 rounded-lg p-5 text-left transition-colors group cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {org.logo_url ? (
+                            <img
+                              src={org.logo_url}
+                              alt={org.name}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-md object-cover border border-slate-200 bg-white shrink-0"
+                            />
+                          ) : (
+                            <div
+                              className="w-10 h-10 rounded-md text-white flex items-center justify-center text-sm font-bold shrink-0"
+                              style={{ backgroundColor: org.brand_color || '#1d4ed8' }}
+                            >
+                              {org.name.charAt(0).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 truncate group-hover:text-blue-700">
+                              {org.name}
+                            </p>
+                            <p className="text-xs font-mono text-slate-500 mt-0.5">
+                              {org.code} · <span className="capitalize font-sans">{org.institution_type || 'school'}</span>
+                            </p>
+                          </div>
+                        </div>
+                        <StatusText status={org.status} />
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                        <span className="text-slate-600 font-mono tabular-nums">
+                          {org.user_count ?? 0} registered user(s)
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-medium text-blue-700">
+                          <span>Open Directory</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+                    </button>
                   ))}
-                </select>
-                <select
-                  value={userOrgFilter}
-                  onChange={(e) => setUserOrgFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
-                >
-                  <option value="all">All Institutions</option>
-                  <option value="platform">Platform Global</option>
-                  {organizations.map((org) => (
-                    <option key={org.id} value={String(org.id)}>
-                      {org.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={userStatusFilter}
-                  onChange={(e) => setUserStatusFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
-                >
-                  <option value="all">All Statuses</option>
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
-                </select>
-              </>
-            }
-          />
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {selectedUserInstitution && (
+                <div className="bg-white border border-slate-200 rounded-lg px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    {selectedUserInstitution.logo_url ? (
+                      <img
+                        src={selectedUserInstitution.logo_url}
+                        alt={selectedUserInstitution.name}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-md object-cover border border-slate-200 bg-white shrink-0"
+                      />
+                    ) : (
+                      <div
+                        className="w-10 h-10 rounded-md text-white flex items-center justify-center text-sm font-bold shrink-0"
+                        style={{ backgroundColor: selectedUserInstitution.brand_color || '#1d4ed8' }}
+                      >
+                        {selectedUserInstitution.name.charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-base font-semibold text-slate-900">{selectedUserInstitution.name}</h2>
+                        <StatusText status={selectedUserInstitution.status} />
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        <span className="font-mono">{selectedUserInstitution.code}</span> · {selectedUserInstitution.email} ·{' '}
+                        <span className="font-mono tabular-nums">{filteredUsers.length}</span> user(s)
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <DataTable
+                data={filteredUsers}
+                columns={userColumns}
+                keyExtractor={(r) => r.id}
+                loading={loading}
+                searchValue={userSearch}
+                onSearchChange={setUserSearch}
+                searchPlaceholder="Search users by name, email, or mobile..."
+                filters={
+                  <>
+                    <select
+                      value={userRoleFilter ?? 'all'}
+                      onChange={(e) => setUserRoleFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                    >
+                      <option value="all">All Roles</option>
+                      {roles.map((role) => (
+                        <option key={role.id} value={role.name}>
+                          {role.display_name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={userStatusFilter ?? 'all'}
+                      onChange={(e) => setUserStatusFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                    </select>
+                  </>
+                }
+                emptyTitle="No users found in this scope"
+                emptyDescription="Create a user or adjust your role/status filters."
+              />
+            </div>
+          )}
         </div>
       ) : activeTab === 'subscriptions' ? (
         <div className="space-y-5">
@@ -1052,7 +1563,7 @@ export function SuperAdminDashboard() {
             <div>
               <h1 className="text-2xl font-semibold text-slate-900">Subscriptions &amp; Plans</h1>
               <p className="text-sm text-slate-500 mt-1">
-                Configure SaaS tiers in BDT (৳) with student/teacher capacity limits and manage institution subscriptions.
+                Configure SaaS tiers in BDT (৳) with student/teacher capacity limits and filter institution subscriptions by date or status.
               </p>
             </div>
             <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-md self-start">
@@ -1078,15 +1589,127 @@ export function SuperAdminDashboard() {
           </div>
 
           {subTab === 'orgs' ? (
-            <DataTable
-              data={filteredSubs}
-              columns={subColumns}
-              keyExtractor={(r) => r.organization_id}
-              loading={loading}
-              searchValue={subSearch}
-              onSearchChange={setSubSearch}
-              searchPlaceholder="Search by institution or plan..."
-            />
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                    <Calendar className="w-3.5 h-3.5 text-blue-700" />
+                    <span>Subscription Date &amp; Lifecycle Filters</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'today', label: 'Expiring Today' },
+                        { id: 'expiring_soon', label: 'Expiring Soon (7d)' },
+                        { id: 'expired', label: 'Expired' },
+                        { id: 'active', label: 'Active' },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applySubPreset(preset.id)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded border whitespace-nowrap transition-colors ${
+                          subPreset === preset.id
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={resetSubFilters}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200 whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Date Field</label>
+                    <select
+                      value={subDateField || 'expiry_date'}
+                      onChange={(e) => setSubDateField(e.target.value as 'expiry_date' | 'start_date')}
+                      className="w-full px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                    >
+                      <option value="expiry_date">Expiry Date</option>
+                      <option value="start_date">Start Date</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Specific Date</label>
+                    <input
+                      type="date"
+                      value={subSpecificDate}
+                      onChange={(e) => {
+                        setSubSpecificDate(e.target.value);
+                        setSubDateFrom('');
+                        setSubDateTo('');
+                        setSubPreset(e.target.value ? 'specific' : 'all');
+                      }}
+                      className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
+                    <input
+                      type="date"
+                      value={subDateFrom}
+                      onChange={(e) => {
+                        setSubSpecificDate('');
+                        setSubDateFrom(e.target.value);
+                        setSubPreset(e.target.value || subDateTo ? 'custom' : 'all');
+                      }}
+                      className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
+                    <input
+                      type="date"
+                      value={subDateTo}
+                      onChange={(e) => {
+                        setSubSpecificDate('');
+                        setSubDateTo(e.target.value);
+                        setSubPreset(subDateFrom || e.target.value ? 'custom' : 'all');
+                      }}
+                      className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Subscription Status</label>
+                    <select
+                      value={subStatusFilter || 'all'}
+                      onChange={(e) =>
+                        setSubStatusFilter(e.target.value as 'all' | 'active' | 'expiring_soon' | 'expired' | 'suspended')
+                      }
+                      className="w-full px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="active">Active</option>
+                      <option value="expiring_soon">Expiring Soon</option>
+                      <option value="expired">Expired</option>
+                      <option value="suspended">Suspended / Inactive</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <DataTable
+                data={filteredSubs}
+                columns={subColumns}
+                keyExtractor={(r) => r.organization_id}
+                loading={loading}
+                searchValue={subSearch}
+                onSearchChange={setSubSearch}
+                searchPlaceholder="Search by institution name, code, or plan..."
+              />
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               {plans.map((p) => (
@@ -1136,23 +1759,209 @@ export function SuperAdminDashboard() {
             </div>
           )}
         </div>
+      ) : activeTab === 'announcements' ? (
+        <PlatformAnnouncementsManager organizations={organizations} />
       ) : activeTab === 'ui-customization' ? (
         <UiCustomizationSettings mode="super_admin" organizations={organizations} />
       ) : activeTab === 'activity' ? (
         <div className="space-y-5">
-          <div>
-            <h1 className="text-2xl font-semibold text-slate-900">Platform Activity Logs</h1>
-            <p className="text-sm text-slate-500 mt-1">
-              SaaS-level institution provisioning and governance events (isolated from tenant student/financial data).
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-semibold text-slate-900">Platform Audit &amp; Activity Logs</h1>
+              <p className="text-sm text-slate-500 mt-1">
+                Filterable SaaS-wide audit trail and platform events with Excel export and printable PDF reports.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLogMode('audit')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap ${
+                  logMode === 'audit' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'
+                }`}
+              >
+                Platform Audit Trail
+              </button>
+              <button
+                type="button"
+                onClick={() => setLogMode('activity')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap ${
+                  logMode === 'activity' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'
+                }`}
+              >
+                Platform Activity Feed
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPlatformLogsExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintPlatformLogsOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>View &amp; Print PDF</span>
+              </button>
+            </div>
           </div>
-          <DataTable
-            data={platformLogs}
-            columns={logColumns}
-            keyExtractor={(r) => r.id}
-            loading={loading}
-            emptyTitle="No platform events recorded yet"
-          />
+
+          {logMode === 'audit' ? (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                    <Calendar className="w-3.5 h-3.5 text-blue-700" />
+                    <span>Date &amp; Range Filter</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'today', label: 'Today' },
+                        { id: 'yesterday', label: 'Yesterday' },
+                        { id: 'week', label: 'This Week' },
+                        { id: 'month', label: 'This Month' },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyAuditPreset(preset.id)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded border whitespace-nowrap transition-colors ${
+                          auditPreset === preset.id
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={resetAuditFilters}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200 whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Specific Date</label>
+                    <input
+                      type="date"
+                      value={auditSpecificDate}
+                      onChange={(e) => {
+                        setAuditSpecificDate(e.target.value);
+                        setAuditDateFrom('');
+                        setAuditDateTo('');
+                        setAuditPreset(e.target.value ? 'specific' : 'all');
+                      }}
+                      className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
+                    <input
+                      type="date"
+                      value={auditDateFrom}
+                      onChange={(e) => {
+                        setAuditSpecificDate('');
+                        setAuditDateFrom(e.target.value);
+                        setAuditPreset(e.target.value || auditDateTo ? 'custom' : 'all');
+                      }}
+                      className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
+                    <input
+                      type="date"
+                      value={auditDateTo}
+                      onChange={(e) => {
+                        setAuditSpecificDate('');
+                        setAuditDateTo(e.target.value);
+                        setAuditPreset(auditDateFrom || e.target.value ? 'custom' : 'all');
+                      }}
+                      className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <DataTable
+                data={platformAuditLogs}
+                columns={platformAuditColumns}
+                keyExtractor={(r) => r.id}
+                loading={loading}
+                searchValue={auditSearch}
+                onSearchChange={setAuditSearch}
+                searchPlaceholder="Search institution, user, entity, field, or IP..."
+                filters={
+                  <>
+                    <select
+                      value={auditOrgFilter ?? 'all'}
+                      onChange={(e) => setAuditOrgFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                    >
+                      <option value="all">All Institutions</option>
+                      {organizations.map((org) => (
+                        <option key={org.id} value={String(org.id)}>
+                          {org.name} ({org.code})
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={auditModuleFilter ?? 'all'}
+                      onChange={(e) => setAuditModuleFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                    >
+                      <option value="all">All Modules</option>
+                      <option value="Platform">Platform</option>
+                      <option value="Subscription">Subscription</option>
+                      <option value="Users">Users</option>
+                      <option value="Branding">Branding</option>
+                      <option value="Finance">Finance</option>
+                      <option value="Income">Income</option>
+                      <option value="Expense">Expense</option>
+                      <option value="Payment">Payment</option>
+                      <option value="Academic">Academic</option>
+                      <option value="Examination">Examination</option>
+                      <option value="Security">Security</option>
+                    </select>
+                    <select
+                      value={auditActionFilter ?? 'all'}
+                      onChange={(e) => setAuditActionFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                    >
+                      <option value="all">All Actions</option>
+                      <option value="CREATE">CREATE</option>
+                      <option value="UPDATE">UPDATE</option>
+                      <option value="DELETE">DELETE</option>
+                      <option value="STATUS_CHANGE">STATUS CHANGE</option>
+                      <option value="PAYMENT">PAYMENT</option>
+                      <option value="REVERSE">REVERSE</option>
+                    </select>
+                  </>
+                }
+                emptyTitle="No audit events match the active filters"
+              />
+            </div>
+          ) : (
+            <DataTable
+              data={platformLogs}
+              columns={logColumns}
+              keyExtractor={(r) => r.id}
+              loading={loading}
+              emptyTitle="No platform events recorded yet"
+            />
+          )}
         </div>
       ) : (
         <div className="space-y-6">
@@ -1276,7 +2085,7 @@ export function SuperAdminDashboard() {
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Institution Type</label>
               <select
-                value={orgForm.institutionType}
+                value={orgForm.institutionType || 'school'}
                 onChange={(e) => setOrgForm({ ...orgForm, institutionType: e.target.value as 'school' | 'college' | 'madrasa' | 'other' })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1336,7 +2145,7 @@ export function SuperAdminDashboard() {
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
               <select
-                value={orgForm.status}
+                value={orgForm.status || 'active'}
                 onChange={(e) => setOrgForm({ ...orgForm, status: e.target.value as 'active' | 'inactive' })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1348,7 +2157,7 @@ export function SuperAdminDashboard() {
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Initial Subscription Plan</label>
                 <select
-                  value={orgForm.planId}
+                  value={orgForm.planId ?? ''}
                   onChange={(e) => setOrgForm({ ...orgForm, planId: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                 >
@@ -1617,15 +2426,27 @@ export function SuperAdminDashboard() {
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Email Address</label>
-            <input
-              type="email"
-              required
-              value={userForm.email}
-              onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Email Address</label>
+              <input
+                type="email"
+                required
+                value={userForm.email}
+                onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number</label>
+              <input
+                type="text"
+                value={userForm.mobile}
+                onChange={(e) => setUserForm({ ...userForm, mobile: e.target.value })}
+                placeholder="+8801XXXXXXXXX"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
           </div>
           {!editingUser && (
             <div>
@@ -1644,7 +2465,7 @@ export function SuperAdminDashboard() {
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Role</label>
               <select
-                value={userForm.role}
+                value={userForm.role || 'student'}
                 onChange={(e) => setUserForm({ ...userForm, role: e.target.value as RoleName })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1658,7 +2479,7 @@ export function SuperAdminDashboard() {
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
               <select
-                value={userForm.status}
+                value={userForm.status || 'active'}
                 onChange={(e) => setUserForm({ ...userForm, status: e.target.value as 'active' | 'inactive' })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1673,7 +2494,7 @@ export function SuperAdminDashboard() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Institution</label>
               <select
                 required
-                value={userForm.organizationId}
+                value={userForm.organizationId ?? ''}
                 onChange={(e) => setUserForm({ ...userForm, organizationId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1741,7 +2562,7 @@ export function SuperAdminDashboard() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Subscription Plan</label>
               <select
                 required
-                value={assignSubForm.planId}
+                value={assignSubForm.planId ?? ''}
                 onChange={(e) => setAssignSubForm({ ...assignSubForm, planId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1755,7 +2576,7 @@ export function SuperAdminDashboard() {
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
               <select
-                value={assignSubForm.status}
+                value={assignSubForm.status || 'active'}
                 onChange={(e) => setAssignSubForm({ ...assignSubForm, status: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -1962,6 +2783,53 @@ export function SuperAdminDashboard() {
           'Pass12345',
         ]}
         onSuccess={loadAll}
+      />
+
+      <PrintReportModal
+        isOpen={printPlatformLogsOpen}
+        onClose={() => setPrintPlatformLogsOpen(false)}
+        title={logMode === 'audit' ? 'Platform Audit Log Report' : 'Platform Activity Log Report'}
+        subtitle={`Module: ${auditModuleFilter === 'all' ? 'All Modules' : auditModuleFilter} · Action: ${auditActionFilter === 'all' ? 'All Actions' : auditActionFilter}`}
+        institutionName="EduManage SaaS Control Plane"
+        dateRangeLabel={logMode === 'audit' ? auditDateRangeLabel : 'All Platform Events'}
+        generatedBy={currentUser?.fullName}
+        columns={
+          logMode === 'audit'
+            ? [
+                { key: 'id', label: 'Activity ID', mono: true },
+                { key: 'timestamp', label: 'Date & Time', mono: true },
+                { key: 'org', label: 'Institution' },
+                { key: 'actor', label: 'Actor & IP' },
+                { key: 'moduleAction', label: 'Module · Action' },
+                { key: 'change', label: 'Previous → New' },
+              ]
+            : [
+                { key: 'id', label: 'ID', mono: true },
+                { key: 'timestamp', label: 'Timestamp', mono: true },
+                { key: 'actor', label: 'Actor' },
+                { key: 'action', label: 'Action' },
+                { key: 'details', label: 'Details' },
+              ]
+        }
+        rows={
+          logMode === 'audit'
+            ? platformAuditLogs.map((r) => ({
+                id: `AUD-${r.id}`,
+                timestamp: r.created_at.slice(0, 19).replace('T', ' '),
+                org: r.organization_name || 'Platform Global',
+                actor: `${r.actor_name} (${r.actor_role.replace(/_/g, ' ')})${r.ip_address ? ` · ${r.ip_address}` : ''}`,
+                moduleAction: `${r.module} · ${r.action_type} (${r.entity_type} #${r.entity_id})`,
+                change: `${r.field_name || '—'}: ${r.previous_value || '—'} → ${r.new_value || '—'}`,
+              }))
+            : platformLogs.map((r) => ({
+                id: `ACT-${r.id}`,
+                timestamp: r.created_at.slice(0, 19).replace('T', ' '),
+                actor: `${r.actor_name} (${r.actor_role.replace(/_/g, ' ')})`,
+                action: r.action,
+                details: r.details || '—',
+              }))
+        }
+        footerNote="EduManage SaaS — Multi-Tenant Governance Report"
       />
     </DashboardLayout>
   );

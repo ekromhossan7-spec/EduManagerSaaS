@@ -90,3 +90,88 @@
 [data-ui-themed="true"] .rounded-lg {
   border-radius: var(--ui-radius-lg, 8px);
 }
+
+[data-ui-themed="true"] .ui-sidebar {
+  background-color: var(--ui-sidebar-bg, #ffffff);
+  color: var(--ui-sidebar-text, #334155);
+}
+
+[data-ui-themed="true"] .ui-sidebar .ui-sidebar-heading,
+[data-ui-themed="true"] .ui-sidebar .ui-sidebar-subtext {
+  color: var(--ui-sidebar-text, #334155);
+}
+
+[data-ui-themed="true"] .ui-sidebar .ui-sidebar-subtext {
+  opacity: 0.75;
+}
+
+[data-ui-themed="true"] .ui-sidebar-item {
+  color: var(--ui-sidebar-text, #334155);
+}
+
+[data-ui-themed="true"] .ui-sidebar-item svg {
+  color: var(--ui-sidebar-icon, #64748b);
+}
+
+[data-ui-themed="true"] .ui-sidebar-item:hover {
+  background-color: var(--ui-hover-bg, #f1f5f9);
+}
+
+[data-ui-themed="true"] .ui-sidebar-item-active {
+  background-color: var(--ui-sidebar-active-bg, #eff6ff);
+  color: var(--ui-sidebar-active-text, #1e40af);
+}
+
+[data-ui-themed="true"] .ui-sidebar-item-active svg {
+  color: var(--ui-sidebar-active-text, #1e40af);
+}
+
+[data-ui-themed="true"] .ui-topbar {
+  background-color: var(--ui-topbar-bg, #ffffff);
+  color: var(--ui-topbar-text, #0f172a);
+}
+
+[data-ui-themed="true"] .ui-topbar .ui-topbar-text {
+  color: var(--ui-topbar-text, #0f172a);
+}
+
+[data-ui-themed="true"] .ui-topbar .ui-topbar-muted {
+  color: var(--ui-topbar-text, #0f172a);
+  opacity: 0.72;
+}
+
+[data-ui-themed="true"] .ui-topbar .ui-topbar-icon {
+  color: var(--ui-topbar-icon, #475569);
+}
+
+[data-ui-themed="true"] .ui-topbar-menu {
+  background-color: var(--ui-topbar-menu-bg, #ffffff);
+  color: var(--ui-topbar-menu-text, #1e293b);
+}
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #print-report-root,
+  #print-report-root * {
+    visibility: visible !important;
+  }
+  #print-report-root {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  @page {
+    margin: 14mm;
+  }
+}
+

@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../lib/api.ts';
+import { DEFAULT_LOGIN_PAGE_CONFIG, mergeLoginPageConfig } from '../lib/loginPageDefaults.ts';
 import { buildThemeCssVariables, DEFAULT_UI_THEME, UI_TEXT_REGISTRY } from '../lib/uiRegistry.ts';
-import type { UiThemeConfig } from '../types/index.ts';
+import type { LoginPageConfig, UiThemeConfig } from '../types/index.ts';
 import { useAuth } from './AuthContext.tsx';
 
 interface EffectiveUiConfigResponse {
@@ -26,11 +27,14 @@ interface ThemeUiContextValue {
   globalTextOverrides: Record<string, string>;
   isThemedScope: boolean;
   themedStyleVars: React.CSSProperties;
+  loginPageConfig: LoginPageConfig;
   t: (key: string, fallback?: string) => string;
   reloadUiConfig: () => Promise<void>;
+  reloadLoginConfig: () => Promise<void>;
 }
 
 const DEFAULT_MAP = new Map(UI_TEXT_REGISTRY.map((item) => [item.key, item.defaultValue]));
+const FALLBACK_DOC_TITLE = 'EduManage SaaS — Multi-Tenant Education Management Platform';
 
 const ThemeUiContext = createContext<ThemeUiContextValue | undefined>(undefined);
 
@@ -44,6 +48,9 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
     effectiveTextOverrides: {},
     canCustomizeUi: false,
   });
+  const [loginPageConfig, setLoginPageConfig] = useState<LoginPageConfig>(() =>
+    mergeLoginPageConfig(DEFAULT_LOGIN_PAGE_CONFIG)
+  );
 
   const reloadUiConfig = useCallback(async () => {
     try {
@@ -54,9 +61,56 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const reloadLoginConfig = useCallback(async () => {
+    try {
+      const data = await apiFetch<{ config: Partial<LoginPageConfig> }>('/api/login-config');
+      setLoginPageConfig(mergeLoginPageConfig(data.config));
+    } catch {
+      // keep safe defaults
+    }
+  }, []);
+
   useEffect(() => {
     reloadUiConfig();
-  }, [reloadUiConfig, user?.id, user?.organizationId, user?.organizationBrandColor, user?.organizationLogoUrl, user?.primaryRole, user?.canCustomizeUi]);
+  }, [
+    reloadUiConfig,
+    user?.id,
+    user?.organizationId,
+    user?.organizationBrandColor,
+    user?.organizationLogoUrl,
+    user?.primaryRole,
+    user?.canCustomizeUi,
+  ]);
+
+  useEffect(() => {
+    reloadLoginConfig();
+  }, [reloadLoginConfig]);
+
+  // Apply browser title & favicon dynamically from published login/platform branding
+  useEffect(() => {
+    const nextTitle = !user
+      ? loginPageConfig.loginPageTitle?.trim() ||
+        loginPageConfig.platformTabTitle?.trim() ||
+        FALLBACK_DOC_TITLE
+      : loginPageConfig.platformTabTitle?.trim() || FALLBACK_DOC_TITLE;
+
+    document.title = nextTitle;
+
+    const existingFavicon = document.querySelector<HTMLLinkElement>('link[data-dynamic-favicon="true"]');
+    if (loginPageConfig.faviconUrl) {
+      if (existingFavicon) {
+        existingFavicon.href = loginPageConfig.faviconUrl;
+      } else {
+        const link = document.createElement('link');
+        link.rel = 'icon';
+        link.setAttribute('data-dynamic-favicon', 'true');
+        link.href = loginPageConfig.faviconUrl;
+        document.head.appendChild(link);
+      }
+    } else if (existingFavicon) {
+      existingFavicon.remove();
+    }
+  }, [user, loginPageConfig.loginPageTitle, loginPageConfig.platformTabTitle, loginPageConfig.faviconUrl]);
 
   const isThemedScope = config.scope !== 'super_admin';
 
@@ -98,8 +152,10 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
         globalTextOverrides: config.globalTextOverrides || {},
         isThemedScope,
         themedStyleVars,
+        loginPageConfig,
         t,
         reloadUiConfig,
+        reloadLoginConfig,
       }}
     >
       {children}

@@ -47,6 +47,31 @@ export function sanitizeLogoUrl(value: unknown): string {
   throw new Error('Logo must be a valid PNG, JPG, WebP, or GIF image or HTTP(S) image URL.');
 }
 
+export function sanitizeAttachmentUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 900_000) {
+    throw new Error('Attachment exceeds maximum allowed size (650 KB).');
+  }
+  if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return trimmed.slice(0, 500);
+    }
+  } catch {
+    // invalid URL
+  }
+  throw new Error('Attachment must be a valid PNG, JPG, WebP, GIF, PDF file or HTTP(S) URL.');
+}
+
+export function isValidIsoDate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
+}
+
 export function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }

@@ -2,17 +2,23 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Bell,
+  Calendar,
+  Download,
   Lock,
   Plus,
+  Printer,
+  RotateCcw,
   Settings,
   Shield,
   Trash2,
 } from 'lucide-react';
 import { DataTable, type ColumnDef } from '../ui/DataTable.tsx';
 import { Modal } from '../ui/Modal.tsx';
+import { PrintReportModal } from '../ui/PrintReportModal.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useUiConfig } from '../../context/ThemeUiContext.tsx';
 import { ApiError, apiFetch } from '../../lib/api.ts';
+import { exportToExcelXls } from '../../lib/excel.ts';
 import type {
   ActivityLogRecord,
   AuditLogRecord,
@@ -22,6 +28,36 @@ import type {
   NoticeRecord,
   OrganizationRecord,
 } from '../../types/index.ts';
+
+function toIsoDate(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function getDatePresetRange(preset: 'today' | 'yesterday' | 'week' | 'month'): {
+  specificDate: string;
+  dateFrom: string;
+  dateTo: string;
+} {
+  const now = new Date();
+  const today = toIsoDate(now);
+  if (preset === 'today') {
+    return { specificDate: today, dateFrom: '', dateTo: '' };
+  }
+  if (preset === 'yesterday') {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    return { specificDate: toIsoDate(y), dateFrom: '', dateTo: '' };
+  }
+  if (preset === 'week') {
+    const start = new Date(now);
+    const day = start.getDay();
+    const diff = day === 0 ? 6 : day - 1;
+    start.setDate(start.getDate() - diff);
+    return { specificDate: '', dateFrom: toIsoDate(start), dateTo: today };
+  }
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  return { specificDate: '', dateFrom: toIsoDate(monthStart), dateTo: today };
+}
 
 interface GovernanceModuleProps {
   initialTab?: 'notices' | 'logs' | 'settings';
@@ -62,6 +98,11 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
   const [logSearch, setLogSearch] = useState('');
   const [logModuleFilter, setLogModuleFilter] = useState('all');
   const [logActionFilter, setLogActionFilter] = useState('all');
+  const [logSpecificDate, setLogSpecificDate] = useState('');
+  const [logDateFrom, setLogDateFrom] = useState('');
+  const [logDateTo, setLogDateTo] = useState('');
+  const [logPreset, setLogPreset] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'specific' | 'custom'>('all');
+  const [printLogsOpen, setPrintLogsOpen] = useState(false);
 
   // Settings & Privacy
   const [organization, setOrganization] = useState<OrganizationRecord | null>(null);
@@ -111,9 +152,15 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
       if (logSearch.trim()) qs.set('search', logSearch.trim());
       if (logModuleFilter !== 'all') qs.set('module', logModuleFilter);
       if (logActionFilter !== 'all') qs.set('actionType', logActionFilter);
-      const data = await apiFetch<{ auditLogs: AuditLogRecord[]; activityLogs: ActivityLogRecord[] }>(
-        `/api/org/logs?${qs.toString()}`
-      );
+      if (logSpecificDate) qs.set('specificDate', logSpecificDate);
+      if (!logSpecificDate && logDateFrom) qs.set('dateFrom', logDateFrom);
+      if (!logSpecificDate && logDateTo) qs.set('dateTo', logDateTo);
+      const data = await apiFetch<{
+        organization?: OrganizationRecord;
+        auditLogs: AuditLogRecord[];
+        activityLogs: ActivityLogRecord[];
+      }>(`/api/org/logs?${qs.toString()}`);
+      if (data.organization) setOrganization(data.organization);
       setAuditLogs(data.auditLogs);
       setActivityLogs(data.activityLogs);
     } catch (err) {
@@ -121,7 +168,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
     } finally {
       setLoading(false);
     }
-  }, [addToast, canViewLogs, logSearch, logModuleFilter, logActionFilter]);
+  }, [addToast, canViewLogs, logSearch, logModuleFilter, logActionFilter, logSpecificDate, logDateFrom, logDateTo]);
 
   const loadSettings = useCallback(async () => {
     if (!canManageSettings) return;
@@ -219,19 +266,109 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
     }
   };
 
+  const applyLogPreset = (preset: 'today' | 'yesterday' | 'week' | 'month') => {
+    const range = getDatePresetRange(preset);
+    setLogPreset(preset);
+    setLogSpecificDate(range.specificDate);
+    setLogDateFrom(range.dateFrom);
+    setLogDateTo(range.dateTo);
+  };
+
+  const resetLogFilters = () => {
+    setLogPreset('all');
+    setLogSpecificDate('');
+    setLogDateFrom('');
+    setLogDateTo('');
+    setLogModuleFilter('all');
+    setLogActionFilter('all');
+    setLogSearch('');
+  };
+
+  const logDateRangeLabel = logSpecificDate
+    ? `Date: ${logSpecificDate}`
+    : logDateFrom || logDateTo
+      ? `Range: ${logDateFrom || 'Start'} to ${logDateTo || 'Today'}`
+      : 'All Available Dates';
+
+  const handleExportLogsExcel = () => {
+    const orgLabel = organization?.name || user?.organizationName || 'Institution';
+    if (logMode === 'audit') {
+      exportToExcelXls({
+        filename: `audit-logs-${toIsoDate(new Date())}.xls`,
+        sheetName: 'Audit Logs',
+        title: `${orgLabel} — Audit Log Report`,
+        subtitle: `Filter: ${logDateRangeLabel} | Generated: ${new Date().toLocaleString()}`,
+        columns: [
+          'Activity ID',
+          'Date & Time',
+          'User Name',
+          'User Role',
+          'IP Address',
+          'Module',
+          'Action Type',
+          'Target Entity',
+          'Changed Field',
+          'Previous Value',
+          'New Value',
+          'Reason / Note',
+        ],
+        rows: auditLogs.map((r) => [
+          `AUD-${r.id}`,
+          r.created_at.slice(0, 19).replace('T', ' '),
+          r.actor_name,
+          r.actor_role.replace(/_/g, ' '),
+          r.ip_address || '—',
+          r.module,
+          r.action_type,
+          `${r.entity_type} #${r.entity_id}${r.entity_label ? ` (${r.entity_label})` : ''}`,
+          r.field_name || '—',
+          r.previous_value || '—',
+          r.new_value || '—',
+          r.reason || '',
+        ]),
+      });
+    } else {
+      exportToExcelXls({
+        filename: `activity-logs-${toIsoDate(new Date())}.xls`,
+        sheetName: 'Activity Feed',
+        title: `${orgLabel} — Activity Log Report`,
+        subtitle: `Filter: ${logDateRangeLabel} | Generated: ${new Date().toLocaleString()}`,
+        columns: ['Activity ID', 'Date & Time', 'User Name', 'User Role', 'Module', 'Action', 'Details'],
+        rows: activityLogs.map((r) => [
+          `ACT-${r.id}`,
+          r.created_at.slice(0, 19).replace('T', ' '),
+          r.actor_name,
+          r.actor_role.replace(/_/g, ' '),
+          r.module,
+          r.action,
+          r.details || '',
+        ]),
+      });
+    }
+    addToast('success', 'Excel Export Ready', 'Filtered audit report downloaded.');
+  };
+
   const auditColumns: ColumnDef<AuditLogRecord>[] = [
     {
+      key: 'id',
+      header: 'Activity ID',
+      render: (r) => <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">AUD-{r.id}</span>,
+    },
+    {
       key: 'time',
-      header: 'Timestamp',
+      header: 'Date & Time',
       render: (r) => <span className="font-mono text-xs tabular-nums text-slate-600">{r.created_at.slice(0, 19).replace('T', ' ')}</span>,
     },
     {
       key: 'actor',
-      header: 'Actor',
+      header: 'User & IP',
       render: (r) => (
         <div>
           <p className="text-xs font-medium text-slate-900">{r.actor_name}</p>
-          <p className="text-xs text-slate-500 capitalize">{r.actor_role.replace(/_/g, ' ')}</p>
+          <p className="text-xs text-slate-500 capitalize">
+            {r.actor_role.replace(/_/g, ' ')}
+            {r.ip_address ? <span className="font-mono text-slate-400"> · {r.ip_address}</span> : ''}
+          </p>
         </div>
       ),
     },
@@ -251,7 +388,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
     },
     {
       key: 'diff',
-      header: 'Field Change (Before → After)',
+      header: 'Field Change (Previous → New)',
       render: (r) => (
         <div className="text-xs">
           <p className="font-mono text-slate-700">{r.field_name || '—'}</p>
@@ -423,7 +560,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
               <button
                 type="button"
                 onClick={() => setLogMode('audit')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md border ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap ${
                   logMode === 'audit'
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-700 border-slate-300'
@@ -434,7 +571,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
               <button
                 type="button"
                 onClick={() => setLogMode('activity')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md border ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap ${
                   logMode === 'activity'
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-700 border-slate-300'
@@ -443,9 +580,112 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
                 Activity Feed
               </button>
             </div>
-            <div className="flex items-center gap-2 text-xs text-slate-500">
-              <Lock className="w-3.5 h-3.5 text-emerald-700" />
-              <span>Audit records are append-only and cannot be edited or deleted.</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-500 mr-2">
+                <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Append-only audit trail</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleExportLogsExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintLogsOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>View &amp; Print PDF</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Date-Based Filtering Toolbar */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <Calendar className="w-3.5 h-3.5 text-blue-700" />
+                <span>Date &amp; Range Filter</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'today', label: 'Today' },
+                    { id: 'yesterday', label: 'Yesterday' },
+                    { id: 'week', label: 'This Week' },
+                    { id: 'month', label: 'This Month' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyLogPreset(preset.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded border whitespace-nowrap transition-colors ${
+                      logPreset === preset.id
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={resetLogFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Specific Date</label>
+                <input
+                  type="date"
+                  value={logSpecificDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setLogSpecificDate(val);
+                    setLogDateFrom('');
+                    setLogDateTo('');
+                    setLogPreset(val ? 'specific' : 'all');
+                  }}
+                  className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
+                <input
+                  type="date"
+                  value={logDateFrom}
+                  onChange={(e) => {
+                    setLogSpecificDate('');
+                    setLogDateFrom(e.target.value);
+                    setLogPreset(e.target.value || logDateTo ? 'custom' : 'all');
+                  }}
+                  className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
+                <input
+                  type="date"
+                  value={logDateTo}
+                  onChange={(e) => {
+                    setLogSpecificDate('');
+                    setLogDateTo(e.target.value);
+                    setLogPreset(logDateFrom || e.target.value ? 'custom' : 'all');
+                  }}
+                  className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                />
+              </div>
             </div>
           </div>
 
@@ -457,33 +697,40 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
               loading={loading}
               searchValue={logSearch}
               onSearchChange={setLogSearch}
-              searchPlaceholder="Search student ID, entity, field, or user..."
+              searchPlaceholder="Search student ID, entity, field, IP address, or user..."
               filters={
                 <>
                   <select
-                    value={logModuleFilter}
+                    value={logModuleFilter ?? 'all'}
                     onChange={(e) => setLogModuleFilter(e.target.value)}
                     className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
                   >
                     <option value="all">All Modules</option>
                     <option value="Academic">Academic</option>
+                    <option value="Student">Student</option>
                     <option value="Examination">Examination</option>
                     <option value="Result">Result</option>
                     <option value="Promotion">Promotion</option>
                     <option value="Fee">Fee</option>
                     <option value="Payment">Payment</option>
+                    <option value="Finance">Finance</option>
+                    <option value="Income">Income</option>
+                    <option value="Expense">Expense</option>
                     <option value="Users">Users</option>
                     <option value="Settings">Settings</option>
+                    <option value="Branding">Branding</option>
                     <option value="Security">Security</option>
                   </select>
                   <select
-                    value={logActionFilter}
+                    value={logActionFilter ?? 'all'}
                     onChange={(e) => setLogActionFilter(e.target.value)}
                     className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
                   >
                     <option value="all">All Actions</option>
                     <option value="CREATE">CREATE</option>
                     <option value="UPDATE">UPDATE</option>
+                    <option value="DELETE">DELETE</option>
+                    <option value="STATUS_CHANGE">STATUS CHANGE</option>
                     <option value="PUBLISH">PUBLISH</option>
                     <option value="REVISE">REVISE</option>
                     <option value="REVERSE">REVERSE</option>
@@ -492,7 +739,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
                 </>
               }
               emptyTitle="No matching audit events"
-              emptyDescription="Changes to marks, results, fees, admissions, and permissions are automatically recorded here."
+              emptyDescription="Changes to names, mobile numbers, fees, payments, income/expenses, marks, and profiles are recorded here."
             />
           ) : (
             <DataTable
@@ -500,7 +747,10 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
               columns={activityColumns}
               keyExtractor={(r) => r.id}
               loading={loading}
-              emptyTitle="No activity recorded yet"
+              searchValue={logSearch}
+              onSearchChange={setLogSearch}
+              searchPlaceholder="Search user, action, or details..."
+              emptyTitle="No activity recorded for this filter"
             />
           )}
         </div>
@@ -524,7 +774,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Institution Type</label>
                 <select
-                  value={settingsForm.institutionType}
+                  value={settingsForm.institutionType || 'school'}
                   onChange={(e) => setSettingsForm({ ...settingsForm, institutionType: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                 >
@@ -731,7 +981,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Notice Type</label>
               <select
-                value={noticeForm.noticeType}
+                value={noticeForm.noticeType || 'general'}
                 onChange={(e) => setNoticeForm({ ...noticeForm, noticeType: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -745,7 +995,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Target Audience</label>
               <select
-                value={noticeForm.targetAudience}
+                value={noticeForm.targetAudience || 'all'}
                 onChange={(e) => setNoticeForm({ ...noticeForm, targetAudience: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -762,7 +1012,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
               <label className="block text-xs font-medium text-slate-700 mb-1">Select Class</label>
               <select
                 required
-                value={noticeForm.targetClassId}
+                value={noticeForm.targetClassId ?? ''}
                 onChange={(e) => setNoticeForm({ ...noticeForm, targetClassId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
@@ -803,6 +1053,59 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
           </div>
         </form>
       </Modal>
+
+      <PrintReportModal
+        isOpen={printLogsOpen}
+        onClose={() => setPrintLogsOpen(false)}
+        title={logMode === 'audit' ? 'Audit Log Report' : 'Institution Activity Log Report'}
+        subtitle={`Module: ${logModuleFilter === 'all' ? 'All Modules' : logModuleFilter} · Action: ${logActionFilter === 'all' ? 'All Actions' : logActionFilter}`}
+        institutionName={organization?.name || user?.organizationName || 'Institution'}
+        institutionCode={organization?.code}
+        institutionLogoUrl={organization?.logo_url}
+        institutionAddress={organization?.address}
+        institutionPhone={organization?.phone}
+        dateRangeLabel={logDateRangeLabel}
+        generatedBy={user?.fullName}
+        columns={
+          logMode === 'audit'
+            ? [
+                { key: 'id', label: 'Activity ID', mono: true },
+                { key: 'timestamp', label: 'Date & Time', mono: true },
+                { key: 'actor', label: 'User & IP' },
+                { key: 'moduleAction', label: 'Module · Action' },
+                { key: 'field', label: 'Changed Field', mono: true },
+                { key: 'change', label: 'Previous → New' },
+              ]
+            : [
+                { key: 'id', label: 'ID', mono: true },
+                { key: 'timestamp', label: 'Date & Time', mono: true },
+                { key: 'actor', label: 'User' },
+                { key: 'module', label: 'Module' },
+                { key: 'action', label: 'Activity' },
+                { key: 'details', label: 'Details' },
+              ]
+        }
+        rows={
+          logMode === 'audit'
+            ? auditLogs.map((r) => ({
+                id: `AUD-${r.id}`,
+                timestamp: r.created_at.slice(0, 19).replace('T', ' '),
+                actor: `${r.actor_name} (${r.actor_role.replace(/_/g, ' ')})${r.ip_address ? ` · ${r.ip_address}` : ''}`,
+                moduleAction: `${r.module} · ${r.action_type} (${r.entity_type} #${r.entity_id})`,
+                field: r.field_name || '—',
+                change: `${r.previous_value || '—'} → ${r.new_value || '—'}${r.reason ? ` (${r.reason})` : ''}`,
+              }))
+            : activityLogs.map((r) => ({
+                id: `ACT-${r.id}`,
+                timestamp: r.created_at.slice(0, 19).replace('T', ' '),
+                actor: `${r.actor_name} (${r.actor_role.replace(/_/g, ' ')})`,
+                module: r.module,
+                action: r.action,
+                details: r.details || '—',
+              }))
+        }
+        footerNote="Append-only institutional audit trail — system generated"
+      />
     </div>
   );
 }

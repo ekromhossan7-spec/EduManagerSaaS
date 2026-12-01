@@ -31,6 +31,16 @@ export const DEFAULT_UI_THEME: Required<UiThemeConfig> = {
   borderColor: '#e2e8f0',
   buttonSecondaryBg: '#f1f5f9',
   buttonSecondaryText: '#334155',
+  sidebarBgColor: '#ffffff',
+  sidebarTextColor: '#334155',
+  sidebarActiveBgColor: '#eff6ff',
+  sidebarActiveTextColor: '#1e40af',
+  sidebarIconColor: '#64748b',
+  topbarBgColor: '#ffffff',
+  topbarTextColor: '#0f172a',
+  topbarIconColor: '#475569',
+  topbarMenuBgColor: '#ffffff',
+  topbarMenuTextColor: '#1e293b',
   fontScale: 'standard',
   borderRadius: 'standard',
 };
@@ -50,7 +60,19 @@ export const UI_TEXT_REGISTRY: UiTextRegistryItem[] = [
   // Global & Navigation
   { key: 'app.brandName', category: 'Global & Navigation', label: 'Platform / App Brand Title', defaultValue: 'EduManage', elementType: 'Heading' },
   { key: 'nav.overview', category: 'Global & Navigation', label: 'Menu: Overview', defaultValue: 'Overview', elementType: 'Menu' },
+  { key: 'nav.ledger', category: 'Global & Navigation', label: 'Menu: Ledger', defaultValue: 'Ledger', elementType: 'Menu' },
+  { key: 'nav.userRoles', category: 'Global & Navigation', label: 'Menu: User & Roles', defaultValue: 'User & Roles', elementType: 'Menu' },
+  { key: 'nav.userManagement', category: 'Global & Navigation', label: 'Menu: User Management', defaultValue: 'User Management', elementType: 'Menu' },
+  { key: 'nav.addTeacherStaff', category: 'Global & Navigation', label: 'Menu: Add Teacher & Staff', defaultValue: 'Add Teacher & Staff', elementType: 'Menu' },
+  { key: 'nav.studentAdmissionGroup', category: 'Global & Navigation', label: 'Menu: Student Admission Group', defaultValue: 'Student Admission', elementType: 'Menu' },
+  { key: 'nav.studentAdmission', category: 'Global & Navigation', label: 'Menu: Student Admission', defaultValue: 'Student Admission', elementType: 'Menu' },
+  { key: 'nav.studentInfo', category: 'Global & Navigation', label: 'Menu: Student Information', defaultValue: 'Student Information', elementType: 'Menu' },
+  { key: 'nav.admissionManagement', category: 'Global & Navigation', label: 'Menu: Admission Management', defaultValue: 'Admission Management', elementType: 'Menu' },
   { key: 'nav.sessions', category: 'Global & Navigation', label: 'Menu: Academic Sessions', defaultValue: 'Academic Sessions', elementType: 'Menu' },
+  { key: 'nav.classManagement', category: 'Global & Navigation', label: 'Menu: Class Management', defaultValue: 'Class Management', elementType: 'Menu' },
+  { key: 'nav.sectionManagement', category: 'Global & Navigation', label: 'Menu: Section Management', defaultValue: 'Section Management', elementType: 'Menu' },
+  { key: 'nav.subjectManagement', category: 'Global & Navigation', label: 'Menu: Subject Management', defaultValue: 'Subject Management', elementType: 'Menu' },
+  { key: 'nav.teacherAssignment', category: 'Global & Navigation', label: 'Menu: Teacher Assignment', defaultValue: 'Teacher Assignment', elementType: 'Menu' },
   { key: 'nav.classes', category: 'Global & Navigation', label: 'Menu: Classes & Sections', defaultValue: 'Classes & Sections', elementType: 'Menu' },
   { key: 'nav.subjects', category: 'Global & Navigation', label: 'Menu: Subjects & Teachers', defaultValue: 'Subjects & Teachers', elementType: 'Menu' },
   { key: 'nav.users', category: 'Global & Navigation', label: 'Menu: Admissions & Staff', defaultValue: 'Admissions & Staff', elementType: 'Menu' },
@@ -58,6 +80,9 @@ export const UI_TEXT_REGISTRY: UiTextRegistryItem[] = [
   { key: 'nav.exams', category: 'Global & Navigation', label: 'Menu: Exams & Promotions', defaultValue: 'Exams & Promotions', elementType: 'Menu' },
   { key: 'nav.assignments', category: 'Global & Navigation', label: 'Menu: Assignments', defaultValue: 'Assignments', elementType: 'Menu' },
   { key: 'nav.finance', category: 'Global & Navigation', label: 'Menu: Accounts & Fees', defaultValue: 'Accounts & Fees', elementType: 'Menu' },
+  { key: 'nav.feePurposes', category: 'Global & Navigation', label: 'Menu: Fee Purpose & Structures', defaultValue: 'Fee Purpose & Structures', elementType: 'Menu' },
+  { key: 'nav.incomeExpense', category: 'Global & Navigation', label: 'Menu: Income & Expense', defaultValue: 'Income & Expense', elementType: 'Menu' },
+  { key: 'nav.paymentSetup', category: 'Global & Navigation', label: 'Menu: Payment & Bank Setup', defaultValue: 'Payment & Bank Setup', elementType: 'Menu' },
   { key: 'nav.governance', category: 'Global & Navigation', label: 'Menu: Notices & Audit', defaultValue: 'Notices & Audit', elementType: 'Menu' },
   { key: 'nav.noticesOnly', category: 'Global & Navigation', label: 'Menu: Notices (Accountant)', defaultValue: 'Notices', elementType: 'Menu' },
   { key: 'nav.subscription', category: 'Global & Navigation', label: 'Menu: Subscription', defaultValue: 'Subscription', elementType: 'Menu' },
@@ -187,6 +212,18 @@ export function buildThemeCssVariables(theme: UiThemeConfig, fallbackBrandColor 
   const secBg = theme.buttonSecondaryBg || DEFAULT_UI_THEME.buttonSecondaryBg;
   const secText = theme.buttonSecondaryText || DEFAULT_UI_THEME.buttonSecondaryText;
 
+  const sidebarBg = theme.sidebarBgColor || surface;
+  const sidebarText = theme.sidebarTextColor || DEFAULT_UI_THEME.sidebarTextColor;
+  const sidebarActiveBg = theme.sidebarActiveBgColor || selectedBg;
+  const sidebarActiveText = theme.sidebarActiveTextColor || selectedText;
+  const sidebarIcon = theme.sidebarIconColor || muted;
+
+  const topbarBg = theme.topbarBgColor || surface;
+  const topbarText = theme.topbarTextColor || text;
+  const topbarIcon = theme.topbarIconColor || DEFAULT_UI_THEME.topbarIconColor;
+  const topbarMenuBg = theme.topbarMenuBgColor || surface;
+  const topbarMenuText = theme.topbarMenuTextColor || text;
+
   const radiusMd =
     theme.borderRadius === 'sharp' ? '2px' : theme.borderRadius === 'rounded' ? '10px' : '6px';
   const radiusLg =
@@ -218,6 +255,16 @@ export function buildThemeCssVariables(theme: UiThemeConfig, fallbackBrandColor 
     '--ui-border': border,
     '--ui-btn-sec-bg': secBg,
     '--ui-btn-sec-text': secText,
+    '--ui-sidebar-bg': sidebarBg,
+    '--ui-sidebar-text': sidebarText,
+    '--ui-sidebar-active-bg': sidebarActiveBg,
+    '--ui-sidebar-active-text': sidebarActiveText,
+    '--ui-sidebar-icon': sidebarIcon,
+    '--ui-topbar-bg': topbarBg,
+    '--ui-topbar-text': topbarText,
+    '--ui-topbar-icon': topbarIcon,
+    '--ui-topbar-menu-bg': topbarMenuBg,
+    '--ui-topbar-menu-text': topbarMenuText,
     '--ui-radius-md': radiusMd,
     '--ui-radius-lg': radiusLg,
     '--ui-font-base': scaleFactor,

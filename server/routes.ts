@@ -6,11 +6,13 @@ import {
   clearSessionCookie,
   createSession,
   extractTokenFromRequest,
+  getClientIp,
   getEnvSuperAdminConfig,
   hashPassword,
   hasSuperAdminInDb,
   loadUserById,
   logActivity,
+  logAuditEvent,
   ORG_ADMIN_ROLES,
   requireAuth,
   requireRole,
@@ -27,6 +29,7 @@ import {
   getInstitutionSettings,
   getTodayIsoDate,
   isValidEmail,
+  isValidIsoDate,
   sanitizeHexColor,
   sanitizeLogoUrl,
   sanitizeStudentRecordForRole,
@@ -34,9 +37,12 @@ import {
   setUserRole,
 } from './helpers.ts';
 import { registerAcademicRoutes } from './routes/academic.ts';
+import { registerAnnouncementRoutes } from './routes/announcements.ts';
 import { registerBulkRoutes } from './routes/bulk.ts';
 import { registerExamRoutes } from './routes/exams.ts';
 import { registerFinanceRoutes } from './routes/finance.ts';
+import { registerIncomeExpenseRoutes } from './routes/incomeExpense.ts';
+import { registerLoginPageRoutes } from './routes/loginPage.ts';
 import { registerUiCustomizationRoutes } from './routes/uiCustomization.ts';
 
 export function registerRoutes(app: Express): void {
@@ -165,6 +171,7 @@ export function registerRoutes(app: Express): void {
           await setUserRole(Number(existingAdmin.id), 'super_admin');
         }
 
+        await execSql("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", [Number(existingAdmin.id)]);
         const user = await loadUserById(Number(existingAdmin.id));
         const { token, expiresAt } = await createSession(Number(existingAdmin.id), remember);
         if (remember) {
@@ -204,6 +211,7 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
+      await execSql("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", [Number(userRow.id)]);
       const { token, expiresAt } = await createSession(Number(userRow.id), remember);
       if (remember) {
         setSessionCookie(res, req, token, expiresAt);
@@ -287,10 +295,26 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
+      const prevName = req.user!.fullName;
       await execSql("UPDATE users SET full_name = ?, updated_at = datetime('now') WHERE id = ?", [
         fullName,
         req.user!.id,
       ]);
+
+      await logAuditEvent({
+        organizationId: req.user!.organizationId ?? null,
+        actor: req.user!,
+        actionType: 'UPDATE',
+        module: 'Profile',
+        entityType: 'User',
+        entityId: req.user!.id,
+        entityLabel: fullName,
+        fieldName: 'full_name',
+        previousValue: prevName,
+        newValue: fullName,
+        reason: 'User updated own profile name',
+        ipAddress: getClientIp(req),
+      });
 
       const updatedUser = await loadUserById(req.user!.id);
       res.json({ user: updatedUser, message: 'Name updated successfully.' });
@@ -381,6 +405,7 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
+      const prevEmail = req.user!.email;
       await execSql(
         `UPDATE users
          SET email = ?, pending_email = NULL, email_verify_code = NULL, email_verify_expires_at = NULL,
@@ -388,6 +413,21 @@ export function registerRoutes(app: Express): void {
          WHERE id = ?`,
         [row.pending_email, req.user!.id]
       );
+
+      await logAuditEvent({
+        organizationId: req.user!.organizationId ?? null,
+        actor: req.user!,
+        actionType: 'UPDATE',
+        module: 'Profile',
+        entityType: 'User',
+        entityId: req.user!.id,
+        entityLabel: req.user!.fullName,
+        fieldName: 'email',
+        previousValue: prevEmail,
+        newValue: row.pending_email,
+        reason: 'User verified new email address',
+        ipAddress: getClientIp(req),
+      });
 
       const updatedUser = await loadUserById(req.user!.id);
       res.json({ user: updatedUser, message: 'Email verified and updated successfully.' });
@@ -423,6 +463,21 @@ export function registerRoutes(app: Express): void {
         hashPassword(newPassword),
         req.user!.id,
       ]);
+
+      await logAuditEvent({
+        organizationId: req.user!.organizationId ?? null,
+        actor: req.user!,
+        actionType: 'UPDATE',
+        module: 'Security',
+        entityType: 'User',
+        entityId: req.user!.id,
+        entityLabel: req.user!.fullName,
+        fieldName: 'password',
+        previousValue: '***',
+        newValue: 'password_changed',
+        reason: 'User changed own password',
+        ipAddress: getClientIp(req),
+      });
 
       res.json({ message: 'Password updated successfully.' });
     } catch (err) {
@@ -680,15 +735,32 @@ export function registerRoutes(app: Express): void {
       });
 
       await ensureInstitutionDefaults(orgId);
-      await logActivity({
-        organizationId: null,
-        actorUserId: req.user!.id,
-        actorName: req.user!.fullName,
-        actorRole: 'super_admin',
-        action: 'Created Institution',
-        module: 'Platform',
-        details: `${name} (${code})${ownerEmail ? ` with owner ${ownerEmail}` : ''}`,
-      });
+      const clientIp = getClientIp(req);
+      await Promise.all([
+        logActivity({
+          organizationId: null,
+          actorUserId: req.user!.id,
+          actorName: req.user!.fullName,
+          actorRole: 'super_admin',
+          action: 'Created Institution',
+          module: 'Platform',
+          details: `${name} (${code})${ownerEmail ? ` with owner ${ownerEmail}` : ''}`,
+        }),
+        logAuditEvent({
+          organizationId: orgId,
+          actor: req.user!,
+          actionType: 'CREATE',
+          module: 'Platform',
+          entityType: 'Organization',
+          entityId: orgId,
+          entityLabel: `${name} (${code})`,
+          fieldName: 'organization',
+          previousValue: '',
+          newValue: `${name} (${status})`,
+          reason: 'Super Admin registered institution',
+          ipAddress: clientIp,
+        }),
+      ]);
 
       const created = await queryOne('SELECT * FROM organizations WHERE id = ?', [orgId]);
       res.status(201).json({
@@ -753,15 +825,52 @@ export function registerRoutes(app: Express): void {
         [name, code, email, phone, address, institutionType, logoUrl, brandColor, website, approvalStatus, status, orgId]
       );
 
-      await logActivity({
-        organizationId: null,
-        actorUserId: req.user!.id,
-        actorName: req.user!.fullName,
-        actorRole: 'super_admin',
-        action: 'Updated Institution',
-        module: 'Platform',
-        details: `${name} (${status}, ${approvalStatus})`,
-      });
+      const clientIp = getClientIp(req);
+      await Promise.all([
+        logActivity({
+          organizationId: null,
+          actorUserId: req.user!.id,
+          actorName: req.user!.fullName,
+          actorRole: 'super_admin',
+          action: 'Updated Institution',
+          module: 'Platform',
+          details: `${name} (${status}, ${approvalStatus})`,
+        }),
+        ...(name !== String(existing.name || '')
+          ? [
+              logAuditEvent({
+                organizationId: orgId,
+                actor: req.user!,
+                actionType: 'UPDATE',
+                module: 'Platform',
+                entityType: 'Organization',
+                entityId: orgId,
+                entityLabel: name,
+                fieldName: 'name',
+                previousValue: String(existing.name || ''),
+                newValue: name,
+                ipAddress: clientIp,
+              }),
+            ]
+          : []),
+        ...(status !== String(existing.status || '')
+          ? [
+              logAuditEvent({
+                organizationId: orgId,
+                actor: req.user!,
+                actionType: 'STATUS_CHANGE',
+                module: 'Platform',
+                entityType: 'Organization',
+                entityId: orgId,
+                entityLabel: name,
+                fieldName: 'status',
+                previousValue: String(existing.status || ''),
+                newValue: status,
+                ipAddress: clientIp,
+              }),
+            ]
+          : []),
+      ]);
 
       res.json({ organization: await queryOne('SELECT * FROM organizations WHERE id = ?', [orgId]), message: 'Institution updated.' });
     } catch (err) {
@@ -779,15 +888,30 @@ export function registerRoutes(app: Express): void {
         return;
       }
       await execSql('DELETE FROM organizations WHERE id = ?', [orgId]);
-      await logActivity({
-        organizationId: null,
-        actorUserId: req.user!.id,
-        actorName: req.user!.fullName,
-        actorRole: 'super_admin',
-        action: 'Deleted Institution',
-        module: 'Platform',
-        details: existing.name,
-      });
+      await Promise.all([
+        logActivity({
+          organizationId: null,
+          actorUserId: req.user!.id,
+          actorName: req.user!.fullName,
+          actorRole: 'super_admin',
+          action: 'Deleted Institution',
+          module: 'Platform',
+          details: existing.name,
+        }),
+        logAuditEvent({
+          organizationId: null,
+          actor: req.user!,
+          actionType: 'DELETE',
+          module: 'Platform',
+          entityType: 'Organization',
+          entityId: orgId,
+          entityLabel: existing.name,
+          fieldName: 'organization',
+          previousValue: existing.name,
+          newValue: 'deleted',
+          ipAddress: getClientIp(req),
+        }),
+      ]);
       res.json({ message: 'Institution deleted.' });
     } catch (err) {
       console.error('Delete organization failed:', err);
@@ -810,21 +934,25 @@ export function registerRoutes(app: Express): void {
       const search = sanitizeText(req.query.search, 120).toLowerCase();
       const role = sanitizeText(req.query.role, 30);
       const orgId = req.query.organizationId ? Number(req.query.organizationId) : null;
+      const platformOnly = req.query.platformOnly === '1' || req.query.platformOnly === 'true';
       const status = sanitizeText(req.query.status, 20);
 
       let whereClause = 'WHERE 1=1';
       const params: Array<string | number> = [];
 
       if (search) {
-        whereClause += ' AND (LOWER(u.full_name) LIKE ? OR LOWER(u.email) LIKE ?)';
+        whereClause +=
+          ' AND (LOWER(u.full_name) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(COALESCE(NULLIF(u.mobile, \'\'), tp.mobile, sp.guardian_phone, \'\')) LIKE ?)';
         const like = `%${search}%`;
-        params.push(like, like);
+        params.push(like, like, like);
       }
       if (role) {
         whereClause += ' AND r.name = ?';
         params.push(role);
       }
-      if (orgId && Number.isInteger(orgId)) {
+      if (platformOnly) {
+        whereClause += ' AND u.organization_id IS NULL';
+      } else if (orgId && Number.isInteger(orgId)) {
         whereClause += ' AND u.organization_id = ?';
         params.push(orgId);
       }
@@ -835,13 +963,16 @@ export function registerRoutes(app: Express): void {
 
       const users = await queryAll(
         `SELECT
-           u.id, u.full_name, u.email, u.status, u.organization_id, u.email_verified, u.created_at,
+           u.id, u.full_name, u.email, u.status, u.organization_id, u.email_verified, u.created_at, u.last_login_at,
            o.name as organization_name, o.code as organization_code,
-           r.name as role, r.display_name as role_display
+           r.name as role, r.display_name as role_display,
+           COALESCE(NULLIF(u.mobile, ''), NULLIF(tp.mobile, ''), NULLIF(sp.guardian_phone, ''), '') as mobile
          FROM users u
          LEFT JOIN organizations o ON o.id = u.organization_id
          LEFT JOIN user_roles ur ON ur.user_id = u.id
          LEFT JOIN roles r ON r.id = ur.role_id
+         LEFT JOIN teacher_profiles tp ON tp.user_id = u.id
+         LEFT JOIN student_profiles sp ON sp.user_id = u.id
          ${whereClause}
          ORDER BY u.id DESC`,
         params
@@ -858,6 +989,7 @@ export function registerRoutes(app: Express): void {
     try {
       const fullName = sanitizeText(req.body?.fullName, 120);
       const email = sanitizeText(req.body?.email, 160).toLowerCase();
+      const mobile = sanitizeText(req.body?.mobile, 40);
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       const role = sanitizeText(req.body?.role, 30) as RoleName;
       const organizationId = req.body?.organizationId ? Number(req.body.organizationId) : null;
@@ -887,9 +1019,9 @@ export function registerRoutes(app: Express): void {
 
       const userId = await withTransaction(async (tx) => {
         const result = await execSql(
-          `INSERT INTO users (organization_id, full_name, email, password_hash, status, email_verified)
-           VALUES (?, ?, ?, ?, ?, 1)`,
-          [finalOrgId, fullName, email, passwordHash, status],
+          `INSERT INTO users (organization_id, full_name, email, mobile, password_hash, status, email_verified)
+           VALUES (?, ?, ?, ?, ?, ?, 1)`,
+          [finalOrgId, fullName, email, mobile, passwordHash, status],
           tx
         );
         const createdUserId = result.lastInsertRowid;
@@ -897,19 +1029,34 @@ export function registerRoutes(app: Express): void {
 
         if (role === 'teacher' && finalOrgId) {
           await execSql(
-            `INSERT INTO teacher_profiles (user_id, organization_id, employee_code) VALUES (?, ?, ?)`,
-            [createdUserId, finalOrgId, `TCH-${createdUserId}`],
+            `INSERT INTO teacher_profiles (user_id, organization_id, employee_code, mobile) VALUES (?, ?, ?, ?)`,
+            [createdUserId, finalOrgId, `TCH-${createdUserId}`, mobile],
             tx
           );
         } else if (role === 'student' && finalOrgId) {
           await execSql(
-            `INSERT INTO student_profiles (user_id, organization_id, student_code) VALUES (?, ?, ?)`,
-            [createdUserId, finalOrgId, `ST-${String(createdUserId).padStart(4, '0')}`],
+            `INSERT INTO student_profiles (user_id, organization_id, student_code, guardian_phone) VALUES (?, ?, ?, ?)`,
+            [createdUserId, finalOrgId, `ST-${String(createdUserId).padStart(4, '0')}`, mobile],
             tx
           );
         }
 
         return createdUserId;
+      });
+
+      await logAuditEvent({
+        organizationId: finalOrgId,
+        actor: req.user!,
+        actionType: 'CREATE',
+        module: 'Users',
+        entityType: role,
+        entityId: userId,
+        entityLabel: `${fullName} (${email})`,
+        fieldName: 'account',
+        previousValue: '',
+        newValue: `${role}:${status}`,
+        reason: 'Super Admin created user account',
+        ipAddress: getClientIp(req),
       });
 
       res.status(201).json({ user: await loadUserById(userId), message: 'User created successfully.' });
@@ -930,6 +1077,9 @@ export function registerRoutes(app: Express): void {
 
       const fullName = req.body?.fullName !== undefined ? sanitizeText(req.body.fullName, 120) : current.fullName;
       const email = req.body?.email !== undefined ? sanitizeText(req.body.email, 160).toLowerCase() : current.email;
+      const existingMobileRow = await queryOne<{ mobile: string }>('SELECT mobile FROM users WHERE id = ?', [userId]);
+      const currentMobile = existingMobileRow?.mobile || '';
+      const mobile = req.body?.mobile !== undefined ? sanitizeText(req.body.mobile, 40) : currentMobile;
       const role = (req.body?.role ? sanitizeText(req.body.role, 30) : current.primaryRole) as RoleName;
       const status = req.body?.status === 'active' || req.body?.status === 'inactive' ? req.body.status : current.status;
       let organizationId: number | null =
@@ -960,12 +1110,99 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
+      const clientIp = getClientIp(req);
+      const corrId = crypto.randomUUID().slice(0, 12);
+
       await withTransaction(async (tx) => {
+        if (fullName !== current.fullName) {
+          await logAuditEvent({
+            organizationId,
+            actor: req.user!,
+            actionType: 'UPDATE',
+            module: 'Users',
+            entityType: 'User',
+            entityId: userId,
+            entityLabel: current.fullName,
+            fieldName: 'full_name',
+            previousValue: current.fullName,
+            newValue: fullName,
+            correlationId: corrId,
+            ipAddress: clientIp,
+          }, tx);
+        }
+        if (email !== current.email) {
+          await logAuditEvent({
+            organizationId,
+            actor: req.user!,
+            actionType: 'UPDATE',
+            module: 'Users',
+            entityType: 'User',
+            entityId: userId,
+            entityLabel: fullName,
+            fieldName: 'email',
+            previousValue: current.email,
+            newValue: email,
+            correlationId: corrId,
+            ipAddress: clientIp,
+          }, tx);
+        }
+        if (req.body?.mobile !== undefined && mobile !== currentMobile) {
+          await logAuditEvent({
+            organizationId,
+            actor: req.user!,
+            actionType: 'UPDATE',
+            module: 'Users',
+            entityType: 'User',
+            entityId: userId,
+            entityLabel: fullName,
+            fieldName: 'mobile',
+            previousValue: currentMobile,
+            newValue: mobile,
+            correlationId: corrId,
+            ipAddress: clientIp,
+          }, tx);
+        }
+        if (role !== current.primaryRole) {
+          await logAuditEvent({
+            organizationId,
+            actor: req.user!,
+            actionType: 'UPDATE',
+            module: 'Users',
+            entityType: 'User',
+            entityId: userId,
+            entityLabel: fullName,
+            fieldName: 'role',
+            previousValue: current.primaryRole,
+            newValue: role,
+            correlationId: corrId,
+            ipAddress: clientIp,
+          }, tx);
+        }
+        if (status !== current.status) {
+          await logAuditEvent({
+            organizationId,
+            actor: req.user!,
+            actionType: 'STATUS_CHANGE',
+            module: 'Security',
+            entityType: 'User',
+            entityId: userId,
+            entityLabel: fullName,
+            fieldName: 'status',
+            previousValue: current.status,
+            newValue: status,
+            correlationId: corrId,
+            ipAddress: clientIp,
+          }, tx);
+        }
+
         await execSql(
-          `UPDATE users SET organization_id = ?, full_name = ?, email = ?, status = ?, updated_at = datetime('now') WHERE id = ?`,
-          [organizationId, fullName, email, status, userId],
+          `UPDATE users SET organization_id = ?, full_name = ?, email = ?, mobile = ?, status = ?, updated_at = datetime('now') WHERE id = ?`,
+          [organizationId, fullName, email, mobile, status, userId],
           tx
         );
+        if (req.body?.mobile !== undefined && role === 'teacher') {
+          await execSql('UPDATE teacher_profiles SET mobile = ? WHERE user_id = ?', [mobile, userId], tx);
+        }
         await setUserRole(userId, role, tx);
         if (status === 'inactive') {
           await execSql('DELETE FROM sessions WHERE user_id = ?', [userId], tx);
@@ -987,11 +1224,27 @@ export function registerRoutes(app: Express): void {
         res.status(400).json({ error: 'Valid user ID and 8+ character password are required.' });
         return;
       }
+      const target = await loadUserById(userId);
       await execSql("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?", [
         hashPassword(newPassword),
         userId,
       ]);
       await execSql('DELETE FROM sessions WHERE user_id = ? AND user_id != ?', [userId, req.user!.id]);
+      if (target) {
+        await logAuditEvent({
+          organizationId: target.organizationId,
+          actor: req.user!,
+          actionType: 'UPDATE',
+          module: 'Security',
+          entityType: 'User',
+          entityId: userId,
+          entityLabel: target.fullName,
+          fieldName: 'password_reset',
+          previousValue: '***',
+          newValue: 'reset_by_super_admin',
+          ipAddress: getClientIp(req),
+        });
+      }
       res.json({ message: 'User password reset.' });
     } catch (err) {
       console.error('Reset password failed:', err);
@@ -1006,7 +1259,23 @@ export function registerRoutes(app: Express): void {
         res.status(400).json({ error: 'Cannot delete your own active account.' });
         return;
       }
+      const target = await loadUserById(userId);
       await execSql('DELETE FROM users WHERE id = ?', [userId]);
+      if (target) {
+        await logAuditEvent({
+          organizationId: target.organizationId,
+          actor: req.user!,
+          actionType: 'DELETE',
+          module: 'Users',
+          entityType: 'User',
+          entityId: userId,
+          entityLabel: `${target.fullName} (${target.email})`,
+          fieldName: 'account',
+          previousValue: target.primaryRole,
+          newValue: 'deleted',
+          ipAddress: getClientIp(req),
+        });
+      }
       res.json({ message: 'User deleted.' });
     } catch (err) {
       console.error('Delete user failed:', err);
@@ -1098,9 +1367,54 @@ export function registerRoutes(app: Express): void {
     }
   });
 
-  app.get('/api/super-admin/subscriptions', requireAuth, requireRole(['super_admin']), async (_req: AuthRequest, res: Response) => {
+  app.get('/api/super-admin/subscriptions', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
     try {
-      const subscriptions = await queryAll(
+      const dateField = req.query.dateField === 'start_date' ? 's.start_date' : 's.expiry_date';
+      const specificDate = sanitizeText(req.query.specificDate, 20);
+      const dateFrom = sanitizeText(req.query.dateFrom, 20);
+      const dateTo = sanitizeText(req.query.dateTo, 20);
+      const statusFilter = sanitizeText(req.query.status, 30).toLowerCase();
+      const search = sanitizeText(req.query.search, 120).toLowerCase();
+
+      let whereClause = 'WHERE 1=1';
+      const params: Array<string | number> = [];
+
+      if (search) {
+        whereClause += ' AND (LOWER(o.name) LIKE ? OR LOWER(o.code) LIKE ? OR LOWER(COALESCE(p.name, \'\')) LIKE ?)';
+        const like = `%${search}%`;
+        params.push(like, like, like);
+      }
+      if (isValidIsoDate(specificDate)) {
+        whereClause += ` AND ${dateField} = ?`;
+        params.push(specificDate);
+      } else {
+        if (isValidIsoDate(dateFrom)) {
+          whereClause += ` AND ${dateField} >= ?`;
+          params.push(dateFrom);
+        }
+        if (isValidIsoDate(dateTo)) {
+          whereClause += ` AND ${dateField} <= ?`;
+          params.push(dateTo);
+        }
+      }
+
+      const rawRows = await queryAll<{
+        organization_id: number;
+        organization_name: string;
+        organization_code: string;
+        organization_status: string;
+        user_count: number;
+        subscription_id: number | null;
+        plan_id: number | null;
+        subscription_status: string | null;
+        start_date: string | null;
+        expiry_date: string | null;
+        updated_at: string | null;
+        plan_name: string | null;
+        monthly_price: number | null;
+        max_users: number | null;
+        duration_days: number | null;
+      }>(
         `SELECT
            o.id as organization_id,
            o.name as organization_name,
@@ -1120,9 +1434,41 @@ export function registerRoutes(app: Express): void {
          FROM organizations o
          LEFT JOIN subscriptions s ON s.organization_id = o.id AND s.is_current = 1
          LEFT JOIN subscription_plans p ON p.id = s.plan_id
-         ORDER BY o.id DESC`
+         ${whereClause}
+         ORDER BY o.id DESC`,
+        params
       );
-      res.json({ subscriptions });
+
+      const todayMs = new Date(`${getTodayIsoDate()}T00:00:00Z`).getTime();
+      const enriched = rawRows
+        .map((row) => {
+          const rawStatus = String(row.subscription_status || 'inactive').toLowerCase();
+          let daysRemaining: number | null = null;
+          if (row.expiry_date && isValidIsoDate(row.expiry_date)) {
+            const expMs = new Date(`${row.expiry_date}T00:00:00Z`).getTime();
+            daysRemaining = Math.ceil((expMs - todayMs) / (1000 * 60 * 60 * 24));
+          }
+          let computedStatus: 'active' | 'expiring_soon' | 'expired' | 'suspended' = 'active';
+          if (row.organization_status !== 'active' || rawStatus === 'inactive' || rawStatus === 'cancelled') {
+            computedStatus = 'suspended';
+          } else if (rawStatus === 'expired' || (daysRemaining !== null && daysRemaining < 0)) {
+            computedStatus = 'expired';
+          } else if (daysRemaining !== null && daysRemaining <= 7) {
+            computedStatus = 'expiring_soon';
+          }
+          return {
+            ...row,
+            computed_status: computedStatus,
+            days_remaining: daysRemaining,
+          };
+        })
+        .filter((row) => {
+          if (!statusFilter || statusFilter === 'all') return true;
+          if (statusFilter === 'active') return row.computed_status === 'active' || row.computed_status === 'expiring_soon';
+          return row.computed_status === statusFilter || String(row.subscription_status || '').toLowerCase() === statusFilter;
+        });
+
+      res.json({ subscriptions: enriched });
     } catch (err) {
       console.error('List subscriptions failed:', err);
       res.status(500).json({ error: 'Failed to load subscriptions.' });
@@ -1137,14 +1483,15 @@ export function registerRoutes(app: Express): void {
       const startDate = sanitizeText(req.body?.startDate, 20) || getTodayIsoDate();
       let expiryDate = sanitizeText(req.body?.expiryDate, 20);
 
-      const org = await queryOne('SELECT id FROM organizations WHERE id = ?', [orgId]);
-      const plan = await queryOne<{ id: number; duration_days: number }>('SELECT id, duration_days FROM subscription_plans WHERE id = ?', [planId]);
+      const org = await queryOne<{ id: number; name: string }>('SELECT id, name FROM organizations WHERE id = ?', [orgId]);
+      const plan = await queryOne<{ id: number; name: string; duration_days: number }>('SELECT id, name, duration_days FROM subscription_plans WHERE id = ?', [planId]);
       if (!org || !plan || !['active', 'trial', 'expired', 'inactive', 'cancelled'].includes(status)) {
         res.status(400).json({ error: 'Valid institution, plan, and status are required.' });
         return;
       }
 
       if (!expiryDate) expiryDate = addDaysToIsoDate(Number(plan.duration_days));
+      const prevSub = await getCurrentSubscriptionForOrg(orgId);
 
       await withTransaction(async (tx) => {
         await execSql('UPDATE subscriptions SET is_current = 0 WHERE organization_id = ?', [orgId], tx);
@@ -1154,6 +1501,20 @@ export function registerRoutes(app: Express): void {
           [orgId, plan.id, status, startDate, expiryDate],
           tx
         );
+        await logAuditEvent({
+          organizationId: orgId,
+          actor: req.user!,
+          actionType: 'UPDATE',
+          module: 'Subscription',
+          entityType: 'Subscription',
+          entityId: orgId,
+          entityLabel: org.name,
+          fieldName: 'plan_and_expiry',
+          previousValue: prevSub ? `${String(prevSub.plan_name || '')} (${String(prevSub.status || '')} exp ${String(prevSub.expiry_date || '')})` : 'none',
+          newValue: `${plan.name} (${status} exp ${expiryDate})`,
+          reason: 'Super Admin updated institution subscription',
+          ipAddress: getClientIp(req),
+        }, tx);
       });
 
       res.json({ subscription: await getCurrentSubscriptionForOrg(orgId), message: 'Institution subscription updated.' });
@@ -1174,6 +1535,67 @@ export function registerRoutes(app: Express): void {
     } catch (err) {
       console.error('Platform logs failed:', err);
       res.status(500).json({ error: 'Failed to load platform activity logs.' });
+    }
+  });
+
+  app.get('/api/super-admin/audit-logs', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const search = sanitizeText(req.query.search, 120).toLowerCase();
+      const moduleFilter = sanitizeText(req.query.module, 40);
+      const actionFilter = sanitizeText(req.query.actionType, 30);
+      const specificDate = sanitizeText(req.query.specificDate, 20);
+      const dateFrom = sanitizeText(req.query.dateFrom, 20);
+      const dateTo = sanitizeText(req.query.dateTo, 20);
+      const orgId = req.query.organizationId ? Number(req.query.organizationId) : null;
+
+      let whereClause = 'WHERE 1=1';
+      const params: Array<string | number> = [];
+
+      if (orgId && Number.isInteger(orgId)) {
+        whereClause += ' AND al.organization_id = ?';
+        params.push(orgId);
+      }
+      if (search) {
+        whereClause +=
+          ' AND (LOWER(al.entity_id) LIKE ? OR LOWER(al.entity_label) LIKE ? OR LOWER(al.actor_name) LIKE ? OR LOWER(al.field_name) LIKE ? OR LOWER(COALESCE(al.ip_address, \'\')) LIKE ? OR LOWER(COALESCE(o.name, \'\')) LIKE ?)';
+        const like = `%${search}%`;
+        params.push(like, like, like, like, like, like);
+      }
+      if (moduleFilter && moduleFilter !== 'all') {
+        whereClause += ' AND al.module = ?';
+        params.push(moduleFilter);
+      }
+      if (actionFilter && actionFilter !== 'all') {
+        whereClause += ' AND al.action_type = ?';
+        params.push(actionFilter);
+      }
+      if (isValidIsoDate(specificDate)) {
+        whereClause += ' AND date(al.created_at) = ?';
+        params.push(specificDate);
+      } else {
+        if (isValidIsoDate(dateFrom)) {
+          whereClause += ' AND date(al.created_at) >= ?';
+          params.push(dateFrom);
+        }
+        if (isValidIsoDate(dateTo)) {
+          whereClause += ' AND date(al.created_at) <= ?';
+          params.push(dateTo);
+        }
+      }
+
+      const auditLogs = await queryAll(
+        `SELECT al.*, o.name as organization_name, o.code as organization_code
+         FROM audit_logs al
+         LEFT JOIN organizations o ON o.id = al.organization_id
+         ${whereClause}
+         ORDER BY al.id DESC LIMIT 400`,
+        params
+      );
+
+      res.json({ auditLogs });
+    } catch (err) {
+      console.error('Platform audit logs failed:', err);
+      res.status(500).json({ error: 'Failed to load platform audit logs.' });
     }
   });
 
@@ -1439,8 +1861,11 @@ export function registerRoutes(app: Express): void {
 
   // Mount modular PRD v4.0 domain routes
   registerAcademicRoutes(app);
+  registerAnnouncementRoutes(app);
   registerBulkRoutes(app);
   registerExamRoutes(app);
   registerFinanceRoutes(app);
+  registerIncomeExpenseRoutes(app);
+  registerLoginPageRoutes(app);
   registerUiCustomizationRoutes(app);
 }

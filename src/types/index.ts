@@ -8,6 +8,15 @@ export type RoleName =
   | 'student'
   | 'guardian';
 
+export interface AuthSubscriptionSummary {
+  planName: string;
+  status: string;
+  computedStatus: 'active' | 'expiring_soon' | 'expired' | 'suspended';
+  startDate: string;
+  expiryDate: string;
+  daysRemaining: number | null;
+}
+
 export interface AuthUser {
   id: number;
   organizationId: number | null;
@@ -26,6 +35,7 @@ export interface AuthUser {
   roles: RoleName[];
   primaryRole: RoleName;
   canCustomizeUi: boolean;
+  subscription?: AuthSubscriptionSummary | null;
 }
 
 export interface OrganizationRecord {
@@ -93,12 +103,15 @@ export interface SubscriptionRecord {
   max_students?: number | null;
   max_teachers?: number | null;
   duration_days?: number | null;
+  computed_status?: 'active' | 'expiring_soon' | 'expired' | 'suspended';
+  days_remaining?: number | null;
 }
 
 export interface PlatformUserRecord {
   id: number;
   full_name: string;
   email: string;
+  mobile?: string;
   status: 'active' | 'inactive';
   organization_id: number | null;
   organization_name?: string | null;
@@ -107,6 +120,7 @@ export interface PlatformUserRecord {
   role_display: string;
   email_verified?: number;
   created_at: string;
+  last_login_at?: string | null;
   employee_code?: string;
   designation?: string;
   department?: string;
@@ -164,6 +178,7 @@ export interface ClassRecord {
   teacher_email?: string | null;
   schedule: string;
   room: string;
+  status?: 'active' | 'inactive';
   student_count?: number;
   created_at: string;
 }
@@ -172,8 +187,12 @@ export interface SectionRecord {
   id: number;
   organization_id: number;
   class_id: number;
+  class_name?: string;
+  class_code?: string;
   name: string;
   capacity: number;
+  student_count?: number;
+  created_at?: string;
 }
 
 export interface SubjectRecord {
@@ -181,8 +200,14 @@ export interface SubjectRecord {
   organization_id: number;
   name: string;
   code: string;
+  subject_type?: string;
+  class_id?: number | null;
+  class_name?: string | null;
+  class_code?: string | null;
+  status?: 'active' | 'inactive';
   default_full_marks: number;
   default_pass_marks: number;
+  created_at?: string;
 }
 
 export interface ClassSubjectRecord {
@@ -190,6 +215,7 @@ export interface ClassSubjectRecord {
   organization_id: number;
   session_id: number | null;
   class_id: number;
+  section_id?: number | null;
   subject_id: number;
   teacher_id: number | null;
   full_marks: number;
@@ -197,6 +223,7 @@ export interface ClassSubjectRecord {
   weightage: number;
   class_name?: string;
   class_code?: string;
+  section_name?: string | null;
   subject_name?: string;
   subject_code?: string;
   teacher_name?: string | null;
@@ -433,6 +460,9 @@ export interface NoticeRecord {
 
 export interface AuditLogRecord {
   id: number;
+  organization_id?: number | null;
+  organization_name?: string | null;
+  organization_code?: string | null;
   actor_user_id: number | null;
   actor_name: string;
   actor_role: string;
@@ -446,6 +476,7 @@ export interface AuditLogRecord {
   new_value: string;
   reason: string;
   correlation_id: string;
+  ip_address?: string;
   created_at: string;
 }
 
@@ -503,6 +534,16 @@ export interface UiThemeConfig {
   borderColor?: string;
   buttonSecondaryBg?: string;
   buttonSecondaryText?: string;
+  sidebarBgColor?: string;
+  sidebarTextColor?: string;
+  sidebarActiveBgColor?: string;
+  sidebarActiveTextColor?: string;
+  sidebarIconColor?: string;
+  topbarBgColor?: string;
+  topbarTextColor?: string;
+  topbarIconColor?: string;
+  topbarMenuBgColor?: string;
+  topbarMenuTextColor?: string;
   fontScale?: 'compact' | 'standard' | 'comfortable';
   borderRadius?: 'sharp' | 'standard' | 'rounded';
 }
@@ -518,4 +559,206 @@ export interface AcademicAdminUiPermissionRecord {
   can_customize_ui: number;
   permission_updated_at: string | null;
 }
+
+export interface FinancialHeadRecord {
+  id: number;
+  organization_id: number;
+  type: 'income' | 'expense';
+  name: string;
+  code: string;
+  description: string;
+  status: 'active' | 'inactive';
+  created_at: string;
+}
+
+export interface FinancialEntryRecord {
+  id: number;
+  organization_id: number;
+  entry_type: 'income' | 'expense';
+  head_id: number | null;
+  head_name?: string | null;
+  head_code?: string | null;
+  title: string;
+  amount: number;
+  entry_date: string;
+  payment_method: string;
+  party_name: string;
+  reference_number: string;
+  description: string;
+  attachment_name: string;
+  attachment_url: string;
+  status: 'posted' | 'cancelled';
+  created_by_name?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface FinancialDashboardPayload {
+  kpis: {
+    todayIncome: number;
+    todayExpense: number;
+    todayNet: number;
+    monthlyIncome: number;
+    monthlyExpense: number;
+    monthlyNet: number;
+  };
+  dailySeries: Array<{ label: string; date: string; income: number; expense: number }>;
+  monthlySeries: Array<{ month: string; income: number; expense: number }>;
+  incomeByCategory: Array<{ category: string; total: number }>;
+  expenseByCategory: Array<{ category: string; total: number }>;
+  recentIncome: FinancialEntryRecord[];
+  recentExpense: FinancialEntryRecord[];
+}
+
+export interface LedgerEntryRecord {
+  id: number;
+  source_type: string;
+  source_id: number;
+  entry_date: string;
+  reference_number: string;
+  entry_type: 'fee_payment' | 'income' | 'expense' | string;
+  head_name: string;
+  party_name: string;
+  description: string;
+  payment_method: string;
+  debit_amount: number;
+  credit_amount: number;
+  running_balance: number;
+  status: 'posted' | 'reversed';
+  created_by_name?: string | null;
+  created_at: string;
+}
+
+export interface PlatformAnnouncementRecord {
+  id: number;
+  title: string;
+  message: string;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  display_category: 'pinned' | 'normal' | 'important' | 'warning' | 'general';
+  is_pinned: number;
+  is_published: number;
+  target_all?: number;
+  publish_date: string;
+  expiry_date: string;
+  created_by_name?: string | null;
+  created_at: string;
+  updated_at?: string;
+  target_organization_ids?: number[];
+  target_organizations?: Array<{ id: number; name: string; code: string }>;
+}
+
+export type LoginPageLayout = 'split' | 'centered' | 'image';
+export type LoginTextAlignment = 'left' | 'center' | 'right';
+export type LoginImagePlacement = 'left_panel' | 'right_panel' | 'above_form' | 'background';
+export type LoginImageFit = 'contain' | 'cover' | 'fill' | 'scale-down';
+export type LoginLogoAspect = 'square' | 'landscape' | 'auto';
+
+export type LoginFeatureIconName =
+  | 'shield-check'
+  | 'building-2'
+  | 'graduation-cap'
+  | 'book-open'
+  | 'users'
+  | 'credit-card'
+  | 'bar-chart-3'
+  | 'lock'
+  | 'globe'
+  | 'calendar'
+  | 'award'
+  | 'layers'
+  | 'check-circle-2'
+  | 'sparkles'
+  | 'file-check-2'
+  | 'clock';
+
+export interface LoginFeatureItem {
+  id: string;
+  title: string;
+  description: string;
+  icon: LoginFeatureIconName;
+  iconColor?: string;
+  enabled: boolean;
+}
+
+export interface LoginPageColorSettings {
+  // Left / Branding Panel
+  panelBgColor: string;
+  headingColor: string;
+  descriptionColor: string;
+  featureTitleColor: string;
+  featureDescriptionColor: string;
+  featureIconColor: string;
+  // Login Form & Page
+  pageBgColor: string;
+  cardBgColor: string;
+  formHeadingColor: string;
+  labelColor: string;
+  inputBgColor: string;
+  inputBorderColor: string;
+  buttonBgColor: string;
+  buttonTextColor: string;
+  // Additional Elements
+  dividerColor: string;
+  linkColor: string;
+  borderColor: string;
+}
+
+export interface LoginPageConfig {
+  // Layout
+  layout: LoginPageLayout;
+  imageLayoutSide: 'left' | 'right';
+
+  // Platform Branding
+  platformName: string;
+  showPlatformName: boolean;
+  logoUrl: string;
+  showLogo: boolean;
+  logoSizePx: number;
+  logoAspect: LoginLogoAspect;
+  logoAlignment: LoginTextAlignment;
+
+  // Browser Branding
+  faviconUrl: string;
+  loginPageTitle: string;
+  platformTabTitle: string;
+
+  // Promotional / Branding Panel Copy
+  mainHeading: string;
+  showMainHeading: boolean;
+  headingAlignment: LoginTextAlignment;
+  descriptionText: string;
+  showDescriptionText: boolean;
+  descriptionAlignment: LoginTextAlignment;
+
+  // Features
+  showFeatures: boolean;
+  features: LoginFeatureItem[];
+
+  // Custom Illustration / Image
+  customImageUrl: string;
+  showCustomImage: boolean;
+  imagePlacement: LoginImagePlacement;
+  imageAlignment: LoginTextAlignment;
+  imageWidth: string;
+  imageHeight: string;
+  imageFit: LoginImageFit;
+  imageContainerBg: string;
+
+  // Login Form Labels & Footer
+  formTitle: string;
+  formSubtitle: string;
+  emailLabel: string;
+  emailPlaceholder: string;
+  passwordLabel: string;
+  passwordPlaceholder: string;
+  submitButtonText: string;
+  rememberMeText: string;
+  footerText: string;
+  showFooter: boolean;
+
+  // Colors
+  colors: LoginPageColorSettings;
+}
+
+
 

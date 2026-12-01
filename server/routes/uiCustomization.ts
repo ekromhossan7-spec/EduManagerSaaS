@@ -2,6 +2,7 @@ import type { Express, Request, Response } from 'express';
 import { execSql, queryAll, queryOne } from '../db.ts';
 import {
   extractTokenFromRequest,
+  getClientIp,
   hashSessionToken,
   loadUserById,
   logActivity,
@@ -26,6 +27,16 @@ const THEME_COLOR_KEYS = [
   'borderColor',
   'buttonSecondaryBg',
   'buttonSecondaryText',
+  'sidebarBgColor',
+  'sidebarTextColor',
+  'sidebarActiveBgColor',
+  'sidebarActiveTextColor',
+  'sidebarIconColor',
+  'topbarBgColor',
+  'topbarTextColor',
+  'topbarIconColor',
+  'topbarMenuBgColor',
+  'topbarMenuTextColor',
 ] as const;
 
 type ThemeColorKey = (typeof THEME_COLOR_KEYS)[number];
@@ -44,6 +55,16 @@ export interface ServerUiTheme {
   borderColor?: string;
   buttonSecondaryBg?: string;
   buttonSecondaryText?: string;
+  sidebarBgColor?: string;
+  sidebarTextColor?: string;
+  sidebarActiveBgColor?: string;
+  sidebarActiveTextColor?: string;
+  sidebarIconColor?: string;
+  topbarBgColor?: string;
+  topbarTextColor?: string;
+  topbarIconColor?: string;
+  topbarMenuBgColor?: string;
+  topbarMenuTextColor?: string;
   fontScale?: 'compact' | 'standard' | 'comfortable';
   borderRadius?: 'sharp' | 'standard' | 'rounded';
 }
@@ -324,15 +345,31 @@ export function registerUiCustomizationRoutes(app: Express): void {
           [scope, organizationId, scopeKey, JSON.stringify(theme), JSON.stringify(textOverrides), req.user!.id]
         );
 
-        await logActivity({
-          organizationId,
-          actorUserId: req.user!.id,
-          actorName: req.user!.fullName,
-          actorRole: 'super_admin',
-          action: 'Updated UI Customization',
-          module: 'Branding',
-          details: `${scope === 'global' ? 'Global UI Customization' : `Institute UI (${orgLabel})`} saved (${Object.keys(textOverrides).length} label override(s))`,
-        });
+        await Promise.all([
+          logActivity({
+            organizationId,
+            actorUserId: req.user!.id,
+            actorName: req.user!.fullName,
+            actorRole: 'super_admin',
+            action: 'Updated UI Customization',
+            module: 'Branding',
+            details: `${scope === 'global' ? 'Global UI Customization' : `Institute UI (${orgLabel})`} saved (${Object.keys(textOverrides).length} label override(s))`,
+          }),
+          logAuditEvent({
+            organizationId,
+            actor: req.user!,
+            actionType: 'UPDATE',
+            module: 'Branding',
+            entityType: 'UiCustomization',
+            entityId: scopeKey,
+            entityLabel: orgLabel,
+            fieldName: 'ui_theme_and_labels',
+            previousValue: '',
+            newValue: `${Object.keys(theme).length} theme token(s), ${Object.keys(textOverrides).length} label(s)`,
+            reason: `Super Admin updated ${scope} UI customization`,
+            ipAddress: getClientIp(req),
+          }),
+        ]);
 
         res.json({
           scope,
@@ -481,6 +518,7 @@ export function registerUiCustomizationRoutes(app: Express): void {
             reason: canCustomizeUi
               ? 'Super Admin granted Academic Admin UI Customization permission'
               : 'Super Admin revoked Academic Admin UI Customization permission',
+            ipAddress: getClientIp(req),
           }),
         ]);
 
@@ -596,6 +634,7 @@ export function registerUiCustomizationRoutes(app: Express): void {
           previousValue: '',
           newValue: `${Object.keys(textOverrides).length} label override(s)`,
           reason: 'Academic Admin updated institute UI customization',
+          ipAddress: getClientIp(req),
         });
 
         res.json({
@@ -639,6 +678,7 @@ export function registerUiCustomizationRoutes(app: Express): void {
           previousValue: 'customized',
           newValue: 'reset_to_default',
           reason: 'Academic Admin reset institute UI customization',
+          ipAddress: getClientIp(req),
         });
         res.json({ message: 'Institute UI customization reset to defaults.' });
       } catch (err) {
