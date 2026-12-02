@@ -131,14 +131,20 @@ export interface PlatformUserRecord {
   student_code?: string;
   admission_number?: string;
   roll_number?: string;
+  full_name_en?: string;
   class_id?: number | null;
   section_id?: number | null;
   class_name?: string | null;
   class_code?: string | null;
   section_name?: string | null;
+  group_name?: string;
+  shift_name?: string;
+  academic_status?: 'active' | 'inactive' | 'transferred' | 'graduated' | 'promoted' | 'repeated' | 'withdrawn' | string;
   date_of_birth?: string;
   gender?: string;
   blood_group?: string;
+  religion?: string;
+  nationality?: string;
   birth_reg_no?: string;
   father_name?: string;
   father_mobile?: string;
@@ -148,10 +154,16 @@ export interface PlatformUserRecord {
   guardian_phone?: string;
   guardian_email?: string;
   guardian_relation?: string;
+  guardian_address?: string;
   present_address?: string;
   permanent_address?: string;
+  district?: string;
+  upazila?: string;
+  village_area?: string;
   emergency_contact?: string;
   previous_institution?: string;
+  notes?: string;
+  remarks?: string;
   enrollment_date?: string;
   session_id?: number | null;
   session_name?: string | null;
@@ -175,6 +187,53 @@ export interface StudentConfig {
   defaultAdmissionStatus: string;
   requiredFields: string[];
   requiredDocuments: string[];
+  enableGroups?: boolean;
+  availableGroups?: string[];
+  enableShifts?: boolean;
+  availableShifts?: string[];
+}
+
+export interface StudentDashboardStats {
+  totalStudents: number;
+  activeStudents: number;
+  inactiveStudents: number;
+  newAdmissions: number;
+  maleStudents: number;
+  femaleStudents: number;
+  transferredStudents: number;
+  graduatedStudents: number;
+  pendingAdmissions: number;
+}
+
+export interface StudentDropdownOptionsPayload {
+  sessions: AcademicSessionRecord[];
+  classes: ClassRecord[];
+  sections: SectionRecord[];
+  groups: string[];
+  shifts: string[];
+  enableGroups: boolean;
+  enableShifts: boolean;
+  genders: string[];
+  bloodGroups: string[];
+  studentStatuses: Array<{ value: string; label: string }>;
+  admissionStatuses: Array<{ value: string; label: string }>;
+  studentConfig: StudentConfig;
+}
+
+export interface SuperAdminInstitutionStudentStat {
+  organization_id: number;
+  organization_name: string;
+  organization_code: string;
+  institution_type: string;
+  organization_status: string;
+  total_students: number;
+  active_students: number;
+  inactive_students: number;
+  new_admissions: number;
+  male_students: number;
+  female_students: number;
+  transferred_students: number;
+  graduated_students: number;
 }
 
 export interface AcademicSessionRecord {
@@ -260,6 +319,9 @@ export interface ExaminationSubjectRecord {
   subject_code: string;
   full_marks: number;
   pass_marks: number;
+  theory_full_marks?: number;
+  practical_full_marks?: number;
+  has_practical?: number;
   exam_date: string;
 }
 
@@ -268,11 +330,18 @@ export interface ExaminationRecord {
   organization_id: number;
   session_id: number;
   class_id: number;
+  section_id?: number | null;
+  section_name?: string | null;
   name: string;
   category: string;
+  delivery_mode?: 'offline' | 'online' | 'hybrid';
+  online_duration_minutes?: number;
+  online_instructions?: string;
+  is_online_published?: number;
   start_date: string;
   end_date: string;
   result_publish_date: string;
+  published_at?: string | null;
   weightage: number;
   status: 'active' | 'disabled';
   approval_status: 'draft' | 'submitted' | 'reviewed' | 'approved' | 'published';
@@ -282,19 +351,42 @@ export interface ExaminationRecord {
   subjects?: ExaminationSubjectRecord[];
 }
 
+export interface ResultSubjectMark {
+  subject_id: number;
+  subject_name: string;
+  subject_code: string;
+  obtained_marks: number;
+  theory_marks?: number;
+  practical_marks?: number;
+  full_marks: number;
+  pass_marks: number;
+  theory_full_marks?: number;
+  practical_full_marks?: number;
+  has_practical?: number;
+  source_type?: 'manual' | 'online' | 'csv' | string;
+  remarks?: string;
+  subject_grade?: string;
+  subject_gpa?: number;
+  subject_pass_fail?: 'Pass' | 'Fail';
+}
+
 export interface ResultRecord {
   id: number;
   examination_id: number;
   student_user_id: number;
   student_name: string;
   student_code: string;
+  admission_number?: string;
   roll_number: string;
   class_id: number;
   class_name: string;
+  section_id?: number | null;
+  section_name?: string | null;
   session_id: number;
   session_name: string;
   examination_name: string;
   examination_category: string;
+  delivery_mode?: 'offline' | 'online' | 'hybrid';
   examination_weightage: number;
   total_obtained: number;
   total_full: number;
@@ -302,17 +394,208 @@ export interface ResultRecord {
   gpa: number;
   grade: string;
   pass_fail: 'Pass' | 'Fail';
+  failed_subject_count?: number;
+  total_subjects?: number;
   merit_rank: number | null;
   status: 'draft' | 'approved' | 'published';
   published_at: string | null;
-  subject_marks?: Array<{
-    subject_id: number;
-    subject_name: string;
-    subject_code: string;
-    obtained_marks: number;
-    full_marks: number;
-    pass_marks: number;
-  }>;
+  subject_marks?: ResultSubjectMark[];
+}
+
+export interface PromotionRules {
+  minGpa: number;
+  minPercentage: number;
+  allowWithFailedSubjects: boolean;
+  maxFailedSubjects: number;
+  requirePublishedExam: boolean;
+}
+
+export interface OnlineExamQuestionRecord {
+  id: number;
+  organization_id: number;
+  examination_id: number;
+  subject_id: number;
+  subject_name?: string;
+  question_text: string;
+  question_type: 'mcq' | 'true_false' | 'short_answer';
+  options_json: string;
+  options?: string[];
+  correct_option: string;
+  marks: number;
+  display_order: number;
+}
+
+export interface OnlineExamAttemptAnswerRecord {
+  id: number;
+  attempt_id: number;
+  question_id: number;
+  question_text: string;
+  question_type: 'mcq' | 'true_false' | 'short_answer';
+  correct_option: string;
+  max_marks: number;
+  selected_option: string;
+  answer_text: string;
+  is_correct: number | null;
+  awarded_marks: number;
+}
+
+export interface OnlineExamAttemptRecord {
+  id: number;
+  examination_id: number;
+  subject_id: number;
+  subject_name?: string;
+  student_user_id: number;
+  student_name?: string;
+  student_code?: string;
+  roll_number?: string;
+  started_at: string;
+  submitted_at: string | null;
+  auto_score: number;
+  manual_score: number;
+  total_score: number;
+  status: 'in_progress' | 'submitted' | 'graded' | 'transferred';
+  answers?: OnlineExamAttemptAnswerRecord[];
+}
+
+export interface TabulationSubjectCell {
+  obtained_marks: number | null;
+  theory_marks: number | null;
+  practical_marks: number | null;
+  source_type: string;
+  grade: string;
+  gpa: number;
+  pass_fail: 'Pass' | 'Fail' | 'Absent';
+}
+
+export interface TabulationStudentRow {
+  id: number;
+  student_user_id: number;
+  student_name: string;
+  student_code: string;
+  admission_number?: string;
+  roll_number: string;
+  section_id: number | null;
+  section_name: string | null;
+  total_obtained: number;
+  total_full: number;
+  percentage: number;
+  gpa: number;
+  grade: string;
+  pass_fail: 'Pass' | 'Fail';
+  failed_subject_count: number;
+  merit_rank: number | null;
+  status: string;
+  subjectMarks: Record<number, TabulationSubjectCell>;
+}
+
+export interface TabulationResponse {
+  organization: OrganizationRecord | null;
+  exam: ExaminationRecord;
+  enableMeritRank: boolean;
+  subjects: ExaminationSubjectRecord[];
+  students: TabulationStudentRow[];
+  summary: {
+    totalStudents: number;
+    appearedStudents: number;
+    passedStudents: number;
+    failedStudents: number;
+    passPercentage: number;
+    highestMarks: number;
+    highestGpa: number;
+  };
+}
+
+export interface StudentMarksheetResponse {
+  organization: OrganizationRecord | null;
+  enableMeritRank: boolean;
+  student: {
+    id: number;
+    full_name: string;
+    email?: string;
+    full_name_en?: string;
+    student_code: string;
+    admission_number: string;
+    roll_number: string;
+    date_of_birth?: string;
+    father_name?: string;
+    mother_name?: string;
+    photo_url?: string;
+    current_class_name?: string;
+    current_section_name?: string;
+  } | null;
+  availableSessions: Array<{ id: number; name: string }>;
+  availableClasses: Array<{ id: number; name: string }>;
+  marksheets: ResultRecord[];
+}
+
+export interface PromotionCandidateRecord {
+  user_id: number;
+  student_user_id: number;
+  full_name: string;
+  student_code: string;
+  admission_number?: string;
+  roll_number: string;
+  section_id: number | null;
+  section_name: string | null;
+  academic_status?: string;
+  total_obtained: number | null;
+  total_full: number | null;
+  percentage: number | null;
+  gpa: number | null;
+  grade: string;
+  passFail: string;
+  failedSubjectCount: number;
+  resultStatus: string;
+  eligible: boolean;
+  eligibilityReason: string;
+  suggestedDecision: 'promoted' | 'repeated' | 'graduated' | 'transferred' | 'withdrawn';
+}
+
+export interface PromotionBatchRecord {
+  id: number;
+  from_session_id: number;
+  to_session_id: number;
+  from_class_id: number;
+  to_class_id: number;
+  examination_id?: number | null;
+  examination_name?: string | null;
+  batch_notes?: string;
+  from_session_name: string;
+  to_session_name: string;
+  from_class_name: string;
+  to_class_name: string;
+  processed_by_name?: string;
+  total_promoted: number;
+  total_repeated: number;
+  status: string;
+  created_at: string;
+}
+
+export interface PromotionHistoryRecord {
+  id: number;
+  batch_id: number;
+  batch_status: string;
+  student_user_id: number;
+  student_name: string;
+  student_code: string;
+  from_session_name: string;
+  to_session_name: string;
+  from_class_name: string;
+  to_class_name: string;
+  from_section_name: string | null;
+  to_section_name: string | null;
+  to_roll_number: string;
+  examination_name: string | null;
+  total_obtained: number | null;
+  percentage: number | null;
+  gpa: number | null;
+  grade: string;
+  pass_fail: string;
+  decision: string;
+  is_override: number;
+  override_reason: string;
+  processed_by_name: string;
+  created_at: string;
 }
 
 export interface AssignmentRecord {

@@ -6,7 +6,9 @@ import {
   Building2,
   ClipboardEdit,
   ClipboardList,
+  FileSpreadsheet,
   LayoutDashboard,
+  Table2,
   Users,
 } from 'lucide-react';
 import { AssignmentsModule } from '../components/institution/AssignmentsModule.tsx';
@@ -52,14 +54,14 @@ interface RosterStudent {
   present_address?: string;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: 'overview', label: 'Teacher Overview', icon: LayoutDashboard },
-  { id: 'classes', label: 'Assigned Classes', icon: BookOpen },
-  { id: 'marks', label: 'Marks Entry', icon: ClipboardEdit },
-  { id: 'results', label: 'Class Results', icon: Award },
-  { id: 'assignments', label: 'Assignments', icon: ClipboardList },
-  { id: 'notices', label: 'Notice Board', icon: Bell },
-];
+const TEACHER_EXAM_TABS: Record<string, 'exams' | 'marks' | 'results' | 'tabulation'> = {
+  'exam-management': 'exams',
+  'exam-marks': 'marks',
+  'exam-results': 'results',
+  'exam-tabulation': 'tabulation',
+  marks: 'marks',
+  results: 'results',
+};
 
 export function TeacherDashboard() {
   const { user, addToast } = useAuth();
@@ -79,8 +81,18 @@ export function TeacherDashboard() {
   const navItems: NavItem[] = [
     { id: 'overview', label: t('nav.teacherOverview', 'Teacher Overview'), icon: LayoutDashboard },
     { id: 'classes', label: t('nav.teacherClasses', 'Assigned Classes'), icon: BookOpen },
-    { id: 'marks', label: t('nav.teacherMarks', 'Marks Entry'), icon: ClipboardEdit },
-    { id: 'results', label: t('nav.teacherResults', 'Class Results'), icon: Award },
+    {
+      id: 'exam-grading-group',
+      label: t('nav.examGrading', 'Examination & Grading'),
+      icon: Award,
+      featured: true,
+      children: [
+        { id: 'exam-management', label: t('nav.examManagement', 'Examination'), icon: FileSpreadsheet },
+        { id: 'exam-marks', label: t('nav.markEntry', 'Mark Entry'), icon: ClipboardEdit },
+        { id: 'exam-results', label: t('nav.examResult', 'Result'), icon: Award },
+        { id: 'exam-tabulation', label: t('nav.tabulation', 'Tabulation'), icon: Table2 },
+      ],
+    },
     { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList },
     { id: 'notices', label: t('nav.teacherNotices', 'Notice Board'), icon: Bell },
   ];
@@ -202,10 +214,17 @@ export function TeacherDashboard() {
     },
   ];
 
-  const breadcrumbCurrent =
-    activeTab === 'profile'
-      ? t('nav.profile', 'Personal Profile')
-      : navItems.find((i) => i.id === activeTab)?.label || t('nav.overview', 'Overview');
+  const breadcrumbCurrent = (() => {
+    if (activeTab === 'profile') return t('nav.profile', 'Personal Profile');
+    for (const item of navItems) {
+      if (item.id === activeTab) return item.label;
+      if (item.children) {
+        const matched = item.children.find((c) => c.id === activeTab);
+        if (matched) return matched.label;
+      }
+    }
+    return t('nav.overview', 'Overview');
+  })();
 
   return (
     <DashboardLayout
@@ -217,10 +236,8 @@ export function TeacherDashboard() {
     >
       {activeTab === 'profile' ? (
         <ProfilePage />
-      ) : activeTab === 'marks' ? (
-        <ExaminationModule initialView="marks" />
-      ) : activeTab === 'results' ? (
-        <ExaminationModule initialView="results" />
+      ) : TEACHER_EXAM_TABS[activeTab] ? (
+        <ExaminationModule initialView={TEACHER_EXAM_TABS[activeTab]} />
       ) : activeTab === 'assignments' ? (
         <AssignmentsModule />
       ) : activeTab === 'notices' ? (
@@ -357,7 +374,7 @@ export function TeacherDashboard() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('marks')}
+                  onClick={() => setActiveTab('exam-marks')}
                   className="px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
                 >
                   Enter Exam Marks

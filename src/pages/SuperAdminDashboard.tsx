@@ -10,6 +10,7 @@ import {
   Download,
   Edit3,
   Eye,
+  GraduationCap,
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
@@ -46,6 +47,7 @@ import type {
   RoleRecord,
   SubscriptionPlanRecord,
   SubscriptionRecord,
+  SuperAdminInstitutionStudentStat,
 } from '../types/index.ts';
 import { ProfilePage } from './ProfilePage.tsx';
 
@@ -107,6 +109,21 @@ export function SuperAdminDashboard() {
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
   const [platformLogs, setPlatformLogs] = useState<ActivityLogRecord[]>([]);
   const [platformAuditLogs, setPlatformAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [studentStatsByOrg, setStudentStatsByOrg] = useState<SuperAdminInstitutionStudentStat[]>([]);
+  const [studentStatTotals, setStudentStatTotals] = useState({
+    totalStudents: 0,
+    activeStudents: 0,
+    inactiveStudents: 0,
+    newAdmissions: 0,
+    maleStudents: 0,
+    femaleStudents: 0,
+    transferredStudents: 0,
+    graduatedStudents: 0,
+  });
+  const [studentStatOrgFilter, setStudentStatOrgFilter] = useState('all');
+  const [studentStatDateFrom, setStudentStatDateFrom] = useState('');
+  const [studentStatDateTo, setStudentStatDateTo] = useState('');
+  const [studentStatsLoading, setStudentStatsLoading] = useState(false);
 
   // Filters
   const [orgSearch, setOrgSearch] = useState('');
@@ -270,9 +287,37 @@ export function SuperAdminDashboard() {
     }
   }, [addToast]);
 
+  const loadStudentStatistics = useCallback(async () => {
+    setStudentStatsLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (studentStatOrgFilter !== 'all') qs.set('organizationId', studentStatOrgFilter);
+      if (studentStatDateFrom) qs.set('dateFrom', studentStatDateFrom);
+      if (studentStatDateTo) qs.set('dateTo', studentStatDateTo);
+      const res = await apiFetch<{
+        institutions: SuperAdminInstitutionStudentStat[];
+        totals: typeof studentStatTotals;
+      }>(`/api/super-admin/student-statistics?${qs.toString()}`);
+      setStudentStatsByOrg(res.institutions || []);
+      if (res.totals) {
+        setStudentStatTotals(res.totals);
+      }
+    } catch (err) {
+      addToast('error', 'Failed to load institution student statistics', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setStudentStatsLoading(false);
+    }
+  }, [addToast, studentStatOrgFilter, studentStatDateFrom, studentStatDateTo]);
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (activeTab === 'overview') {
+      loadStudentStatistics();
+    }
+  }, [activeTab, loadStudentStatistics]);
 
   useEffect(() => {
     if (activeTab === 'subscriptions') {
@@ -2037,6 +2082,142 @@ export function SuperAdminDashboard() {
               <p className="text-2xl font-semibold text-slate-900 tabular-nums mt-2">
                 {loading ? '—' : stats.expiredSubscriptions}
               </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-blue-700" />
+                  <h2 className="text-base font-semibold text-slate-900">Institution-Wise Student Statistics</h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Aggregate student counts across institutions calculated directly from the database (privacy-safe totals only).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={studentStatOrgFilter}
+                  onChange={(e) => setStudentStatOrgFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-700"
+                >
+                  <option value="all">All Institutions</option>
+                  {organizations.map((org) => (
+                    <option key={org.id} value={String(org.id)}>
+                      {org.name} ({org.code})
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-1.5 text-xs">
+                  <span className="text-slate-500">From</span>
+                  <input
+                    type="date"
+                    value={studentStatDateFrom}
+                    onChange={(e) => setStudentStatDateFrom(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white text-slate-700"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5 text-xs">
+                  <span className="text-slate-500">To</span>
+                  <input
+                    type="date"
+                    value={studentStatDateTo}
+                    onChange={(e) => setStudentStatDateTo(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white text-slate-700"
+                  />
+                </div>
+                {(studentStatOrgFilter !== 'all' || studentStatDateFrom || studentStatDateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudentStatOrgFilter('all');
+                      setStudentStatDateFrom('');
+                      setStudentStatDateTo('');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md border border-slate-200"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
+              {[
+                { label: 'Total', value: studentStatTotals.totalStudents, cls: 'text-slate-900' },
+                { label: 'Active', value: studentStatTotals.activeStudents, cls: 'text-emerald-700' },
+                { label: 'Inactive', value: studentStatTotals.inactiveStudents, cls: 'text-slate-600' },
+                { label: 'New Adm.', value: studentStatTotals.newAdmissions, cls: 'text-blue-700' },
+                { label: 'Male', value: studentStatTotals.maleStudents, cls: 'text-indigo-700' },
+                { label: 'Female', value: studentStatTotals.femaleStudents, cls: 'text-rose-700' },
+                { label: 'Transferred', value: studentStatTotals.transferredStudents, cls: 'text-amber-700' },
+                { label: 'Graduated', value: studentStatTotals.graduatedStudents, cls: 'text-teal-700' },
+              ].map((item) => (
+                <div key={item.label} className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
+                  <p className="text-[11px] font-medium text-slate-500">{item.label}</p>
+                  <p className={`text-lg font-semibold font-mono tabular-nums mt-0.5 ${item.cls}`}>
+                    {studentStatsLoading ? '—' : item.value}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="border border-slate-200 rounded-md overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="px-3 py-2 font-semibold">Institution</th>
+                    <th className="px-3 py-2 font-semibold">Status</th>
+                    <th className="px-3 py-2 text-right font-semibold">Total</th>
+                    <th className="px-3 py-2 text-right font-semibold">Active</th>
+                    <th className="px-3 py-2 text-right font-semibold">Inactive</th>
+                    <th className="px-3 py-2 text-right font-semibold">New Adm.</th>
+                    <th className="px-3 py-2 text-right font-semibold">Male</th>
+                    <th className="px-3 py-2 text-right font-semibold">Female</th>
+                    <th className="px-3 py-2 text-right font-semibold">Transferred</th>
+                    <th className="px-3 py-2 text-right font-semibold">Graduated</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {studentStatsLoading ? (
+                    <tr>
+                      <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
+                        Loading institution-wise student statistics...
+                      </td>
+                    </tr>
+                  ) : studentStatsByOrg.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
+                        No matching institution statistics found.
+                      </td>
+                    </tr>
+                  ) : (
+                    studentStatsByOrg.map((row) => (
+                      <tr key={row.organization_id} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5">
+                          <p className="font-medium text-slate-900">{row.organization_name}</p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {row.organization_code} · <span className="capitalize font-sans">{row.institution_type}</span>
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <StatusText status={row.organization_status} />
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">{row.total_students}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-700">{row.active_students}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600">{row.inactive_students}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-blue-700">{row.new_admissions}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700">{row.male_students}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700">{row.female_students}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-amber-700">{row.transferred_students}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-teal-700">{row.graduated_students}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
 

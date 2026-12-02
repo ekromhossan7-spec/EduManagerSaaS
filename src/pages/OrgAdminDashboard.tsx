@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   Award,
   Banknote,
   BookOpen,
   Calendar,
+  ClipboardEdit,
   ClipboardList,
   CreditCard,
   FileSpreadsheet,
@@ -15,6 +17,7 @@ import {
   Link2,
   Palette,
   Shield,
+  Table2,
   Tags,
   UserCheck,
   Users,
@@ -82,6 +85,15 @@ const FINANCE_TO_SIDEBAR_TAB: Partial<Record<FinanceTabId, string>> = {
   gateways: 'finance-gateways',
 };
 
+const EXAM_TAB_TO_VIEW: Record<string, 'exams' | 'marks' | 'results' | 'tabulation' | 'promotions'> = {
+  'exam-management': 'exams',
+  'exam-marks': 'marks',
+  'exam-results': 'results',
+  'exam-tabulation': 'tabulation',
+  'exam-promotion': 'promotions',
+  exams: 'exams',
+};
+
 export function OrgAdminDashboard() {
   const { user, addToast } = useAuth();
   const { t, logoUrl } = useUiConfig();
@@ -136,7 +148,19 @@ export function OrgAdminDashboard() {
         { id: 'teacher-assignments', label: t('nav.teacherAssignment', 'Teacher Assignment'), icon: UserCheck },
         { id: 'sessions', label: t('nav.sessions', 'Academic Sessions'), icon: Calendar },
         { id: 'guardians', label: t('nav.guardians', 'Guardian Links'), icon: Link2 },
-        { id: 'exams', label: t('nav.exams', 'Exams & Promotions'), icon: Award },
+        {
+          id: 'exam-grading-group',
+          label: t('nav.examGrading', 'Examination & Grading'),
+          icon: Award,
+          featured: true,
+          children: [
+            { id: 'exam-management', label: t('nav.examManagement', 'Examination'), icon: FileSpreadsheet },
+            { id: 'exam-marks', label: t('nav.markEntry', 'Mark Entry'), icon: ClipboardEdit },
+            { id: 'exam-results', label: t('nav.examResult', 'Result'), icon: Award },
+            { id: 'exam-tabulation', label: t('nav.tabulation', 'Tabulation'), icon: Table2 },
+            { id: 'exam-promotion', label: t('nav.studentPromotion', 'Student Promotion'), icon: ArrowUpRight },
+          ],
+        },
         { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList }
       );
     }
@@ -258,8 +282,8 @@ export function OrgAdminDashboard() {
         <StudentManagementModule />
       ) : !isAccountant && ACADEMIC_SECTIONS.has(activeTab) ? (
         <AcademicManagement section={activeTab as AcademicSection} />
-      ) : !isAccountant && activeTab === 'exams' ? (
-        <ExaminationModule />
+      ) : !isAccountant && EXAM_TAB_TO_VIEW[activeTab] ? (
+        <ExaminationModule initialView={EXAM_TAB_TO_VIEW[activeTab]} />
       ) : !isAccountant && activeTab === 'assignments' ? (
         <AssignmentsModule />
       ) : isAdmin && activeTab === 'finance' ? (
@@ -497,7 +521,7 @@ export function OrgAdminDashboard() {
                 {(isAdmin || isAcademicAdmin) && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('exams')}
+                    onClick={() => setActiveTab('exam-management')}
                     className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left cursor-pointer"
                   >
                     Examinations, Result Approval &amp; Promotions →

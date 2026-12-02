@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   DEFAULT_FIELD_PERMISSIONS,
   DEFAULT_GRADING_SCALE,
+  DEFAULT_PROMOTION_RULES,
   ensureInstitutionDefaults,
   execSql,
   queryOne,
@@ -192,6 +193,10 @@ export interface StudentConfig {
   defaultAdmissionStatus: string;
   requiredFields: string[];
   requiredDocuments: string[];
+  enableGroups?: boolean;
+  availableGroups?: string[];
+  enableShifts?: boolean;
+  availableShifts?: string[];
 }
 
 export const DEFAULT_STUDENT_CONFIG: StudentConfig = {
@@ -200,7 +205,19 @@ export const DEFAULT_STUDENT_CONFIG: StudentConfig = {
   defaultAdmissionStatus: 'approved',
   requiredFields: ['fullName', 'email', 'classId', 'gender'],
   requiredDocuments: ['Birth Certificate', 'Previous Transcripts'],
+  enableGroups: false,
+  availableGroups: [],
+  enableShifts: false,
+  availableShifts: [],
 };
+
+export interface PromotionRules {
+  minGpa: number;
+  minPercentage: number;
+  allowWithFailedSubjects: boolean;
+  maxFailedSubjects: number;
+  requirePublishedExam: boolean;
+}
 
 export async function getInstitutionSettings(orgId: number, executor?: SqlExecutor): Promise<{
   gradingScale: GradingRule[];
@@ -208,6 +225,7 @@ export async function getInstitutionSettings(orgId: number, executor?: SqlExecut
   enableMeritRank: boolean;
   fieldPermissions: FieldPermissions;
   studentConfig: StudentConfig;
+  promotionRules: PromotionRules;
 }> {
   await ensureInstitutionDefaults(orgId, executor);
   const row = await queryOne<{
@@ -216,11 +234,13 @@ export async function getInstitutionSettings(orgId: number, executor?: SqlExecut
     enable_merit_rank: number;
     field_permissions_json: string;
     student_config_json: string;
+    promotion_rules_json?: string;
   }>('SELECT * FROM institution_settings WHERE organization_id = ?', [orgId], executor);
 
   let gradingScale: GradingRule[] = DEFAULT_GRADING_SCALE;
   let fieldPermissions: FieldPermissions = DEFAULT_FIELD_PERMISSIONS;
   let studentConfig: StudentConfig = DEFAULT_STUDENT_CONFIG;
+  let promotionRules: PromotionRules = { ...DEFAULT_PROMOTION_RULES };
 
   if (row?.grading_scale_json) {
     try {
@@ -243,6 +263,13 @@ export async function getInstitutionSettings(orgId: number, executor?: SqlExecut
       studentConfig = DEFAULT_STUDENT_CONFIG;
     }
   }
+  if (row?.promotion_rules_json) {
+    try {
+      promotionRules = { ...DEFAULT_PROMOTION_RULES, ...JSON.parse(row.promotion_rules_json) };
+    } catch {
+      promotionRules = { ...DEFAULT_PROMOTION_RULES };
+    }
+  }
 
   return {
     gradingScale,
@@ -250,6 +277,7 @@ export async function getInstitutionSettings(orgId: number, executor?: SqlExecut
     enableMeritRank: Number(row?.enable_merit_rank ?? 1) === 1,
     fieldPermissions,
     studentConfig,
+    promotionRules,
   };
 }
 

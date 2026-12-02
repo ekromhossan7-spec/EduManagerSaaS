@@ -170,10 +170,12 @@ export function registerUiCustomizationRoutes(app: Express): void {
       const globalTheme = parseJsonSafe<ServerUiTheme>(globalRow?.theme_json, {});
       const globalText = parseJsonSafe<Record<string, string>>(globalRow?.text_overrides_json, {});
 
+      const globalBrandColor = sanitizeHexColor(globalTheme.primaryColor, '#1d4ed8');
+
       if (!currentUser) {
         res.json({
           scope: 'global',
-          brandColor: '#1d4ed8',
+          brandColor: globalBrandColor,
           logoUrl: '',
           effectiveTheme: globalTheme,
           effectiveTextOverrides: globalText,
@@ -183,12 +185,12 @@ export function registerUiCustomizationRoutes(app: Express): void {
       }
 
       if (currentUser.primaryRole === 'super_admin' || !currentUser.organizationId) {
-        // Super Admin Panel maintains independent default styling to prevent institute overrides from leaking
+        // Super Admin applies Global Theme styling across the platform while keeping navigation labels isolated
         res.json({
           scope: 'super_admin',
-          brandColor: '#1d4ed8',
+          brandColor: globalBrandColor,
           logoUrl: '',
-          effectiveTheme: {},
+          effectiveTheme: globalTheme,
           effectiveTextOverrides: {},
           globalTheme,
           globalTextOverrides: globalText,
@@ -223,6 +225,8 @@ export function registerUiCustomizationRoutes(app: Express): void {
         effectiveTheme.primaryColor = brandColor;
       }
 
+      const effectiveBrandColor = sanitizeHexColor(effectiveTheme.primaryColor || brandColor, '#1d4ed8');
+
       const effectiveTextOverrides: Record<string, string> = {
         ...globalText,
         ...instituteText,
@@ -231,7 +235,7 @@ export function registerUiCustomizationRoutes(app: Express): void {
       res.json({
         scope: 'institute',
         organizationId: orgId,
-        brandColor,
+        brandColor: effectiveBrandColor,
         logoUrl,
         effectiveTheme,
         effectiveTextOverrides,
@@ -345,6 +349,13 @@ export function registerUiCustomizationRoutes(app: Express): void {
           [scope, organizationId, scopeKey, JSON.stringify(theme), JSON.stringify(textOverrides), req.user!.id]
         );
 
+        if (scope === 'institute' && organizationId && theme.primaryColor) {
+          await execSql(
+            "UPDATE organizations SET brand_color = ?, updated_at = datetime('now') WHERE id = ?",
+            [theme.primaryColor, organizationId]
+          );
+        }
+
         await Promise.all([
           logActivity({
             organizationId,
@@ -399,6 +410,12 @@ export function registerUiCustomizationRoutes(app: Express): void {
         }
         const scopeKey = scope === 'institute' ? `institute:${orgId}` : 'global';
         await execSql('DELETE FROM ui_customizations WHERE scope_key = ?', [scopeKey]);
+        if (scope === 'institute' && orgId) {
+          await execSql(
+            "UPDATE organizations SET brand_color = '#1d4ed8', updated_at = datetime('now') WHERE id = ?",
+            [orgId]
+          );
+        }
 
         await logActivity({
           organizationId: scope === 'institute' ? orgId : null,
@@ -622,6 +639,13 @@ export function registerUiCustomizationRoutes(app: Express): void {
           [orgId, scopeKey, JSON.stringify(theme), JSON.stringify(textOverrides), req.user!.id]
         );
 
+        if (theme.primaryColor) {
+          await execSql(
+            "UPDATE organizations SET brand_color = ?, updated_at = datetime('now') WHERE id = ?",
+            [theme.primaryColor, orgId]
+          );
+        }
+
         await logAuditEvent({
           organizationId: orgId,
           actor: req.user!,
@@ -666,6 +690,10 @@ export function registerUiCustomizationRoutes(app: Express): void {
           return;
         }
         await execSql('DELETE FROM ui_customizations WHERE scope_key = ?', [`institute:${orgId}`]);
+        await execSql(
+          "UPDATE organizations SET brand_color = '#1d4ed8', updated_at = datetime('now') WHERE id = ?",
+          [orgId]
+        );
         await logAuditEvent({
           organizationId: orgId,
           actor: req.user!,

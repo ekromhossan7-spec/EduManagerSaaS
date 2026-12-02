@@ -515,15 +515,15 @@ export function registerBulkRoutes(app: Express): void {
           return;
         }
 
-        const exam = await queryOne<{ id: number; class_id: number; approval_status: string; name: string }>(
-          'SELECT id, class_id, approval_status, name FROM examinations WHERE id = ? AND organization_id = ?',
+        const exam = await queryOne<{ id: number; session_id: number; class_id: number; approval_status: string; name: string }>(
+          'SELECT id, session_id, class_id, approval_status, name FROM examinations WHERE id = ? AND organization_id = ?',
           [examinationId, orgId]
         );
         if (!exam) {
           res.status(404).json({ error: 'Examination not found.' });
           return;
         }
-        if (exam.approval_status === 'approved' || exam.approval_status === 'published') {
+        if (exam.approval_status === 'published' || (req.user!.primaryRole === 'teacher' && exam.approval_status === 'approved')) {
           res.status(409).json({
             error: 'Examination is already approved/published. Use Post-Publication Revision for changes.',
           });
@@ -545,8 +545,13 @@ export function registerBulkRoutes(app: Express): void {
           }
         }
 
-        const examSubject = await queryOne<{ full_marks: number }>(
-          'SELECT full_marks FROM examination_subjects WHERE examination_id = ? AND subject_id = ? AND organization_id = ?',
+        const examSubject = await queryOne<{
+          full_marks: number;
+          has_practical: number;
+          theory_full_marks: number;
+          practical_full_marks: number;
+        }>(
+          'SELECT full_marks, has_practical, theory_full_marks, practical_full_marks FROM examination_subjects WHERE examination_id = ? AND subject_id = ? AND organization_id = ?',
           [examinationId, subjectId, orgId]
         );
         if (!examSubject) {
@@ -565,8 +570,9 @@ export function registerBulkRoutes(app: Express): void {
           `SELECT u.id as user_id, sp.student_code, u.email
            FROM student_profiles sp
            JOIN users u ON u.id = sp.user_id
-           WHERE sp.organization_id = ? AND sp.class_id = ? AND u.status = 'active'`,
-          [orgId, exam.class_id]
+           LEFT JOIN student_enrollments se ON se.student_user_id = u.id AND se.session_id = ? AND se.organization_id = ?
+           WHERE sp.organization_id = ? AND u.status = 'active' AND (se.class_id = ? OR (se.id IS NULL AND sp.class_id = ?))`,
+          [exam.session_id, orgId, orgId, exam.class_id, exam.class_id]
         );
         const byCode = new Map(classStudents.map((s) => [s.student_code.toUpperCase(), Number(s.user_id)]));
         const byEmail = new Map(classStudents.map((s) => [s.email.toLowerCase(), Number(s.user_id)]));
@@ -590,13 +596,40 @@ export function registerBulkRoutes(app: Express): void {
               continue;
             }
 
-            const rawMarks = r.obtained_marks ?? r.marks ?? r.marks_obtained;
-            const obtained = Number(rawMarks);
-            if (rawMarks === '' || rawMarks === undefined || !Number.isFinite(obtained) || obtained < 0 || obtained > fullMarks) {
-              errors.push({ row: rowNum, message: `Invalid marks "${rawMarks}" (must be 0-${fullMarks}).` });
-              skippedCount++;
-              continue;
+            const hasPractical = Boolean(examSubject.has_practical);
+            let theoryVal = 0;
+            let practicalVal = 0;
+            let obtained = 0;
+
+            if (hasPractical && (r.theory_marks !== undefined || r.practical_marks !== undefined)) {
+              theoryVal = Number(r.theory_marks ?? 0);
+              practicalVal = Number(r.practical_marks ?? 0);
+              obtained = Math.round((theoryVal + practicalVal) * 100) / 100;
+              if (
+                !Number.isFinite(theoryVal) ||
+                !Number.isFinite(practicalVal) ||
+                theoryVal < 0 ||
+                practicalVal < 0 ||
+                theoryVal > Number(examSubject.theory_full_marks || fullMarks) ||
+                practicalVal > Number(examSubject.practical_full_marks || fullMarks) ||
+                obtained > fullMarks
+              ) {
+                errors.push({ row: rowNum, message: `Invalid theory/practical marks (max ${fullMarks}).` });
+                skippedCount++;
+                continue;
+              }
+            } else {
+              const rawMarks = r.obtained_marks ?? r.marks ?? r.marks_obtained;
+              obtained = Number(rawMarks);
+              if (rawMarks === '' || rawMarks === undefined || !Number.isFinite(obtained) || obtained < 0 || obtained > fullMarks) {
+                errors.push({ row: rowNum, message: `Invalid marks "${rawMarks}" (must be 0-${fullMarks}).` });
+                skippedCount++;
+                continue;
+              }
+              theoryVal = obtained;
             }
+
+            const remarks = sanitizeText(r.remarks, 200);
 
             const prev = await queryOne<{ obtained_marks: number }>(
               'SELECT obtained_marks FROM marks WHERE examination_id = ? AND subject_id = ? AND student_user_id = ?',
@@ -605,14 +638,18 @@ export function registerBulkRoutes(app: Express): void {
             );
 
             await execSql(
-              `INSERT INTO marks (organization_id, examination_id, subject_id, student_user_id, obtained_marks, status, entered_by_user_id, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+              `INSERT INTO marks (organization_id, examination_id, subject_id, student_user_id, obtained_marks, theory_marks, practical_marks, source_type, remarks, status, entered_by_user_id, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'csv', ?, ?, ?, datetime('now'))
                ON CONFLICT(examination_id, subject_id, student_user_id) DO UPDATE SET
                  obtained_marks = excluded.obtained_marks,
+                 theory_marks = excluded.theory_marks,
+                 practical_marks = excluded.practical_marks,
+                 source_type = 'csv',
+                 remarks = CASE WHEN excluded.remarks != '' THEN excluded.remarks ELSE marks.remarks END,
                  status = excluded.status,
                  entered_by_user_id = excluded.entered_by_user_id,
                  updated_at = datetime('now')`,
-              [orgId, examinationId, subjectId, studentUserId, obtained, action, req.user!.id],
+              [orgId, examinationId, subjectId, studentUserId, obtained, theoryVal, practicalVal, remarks, action, req.user!.id],
               tx
             );
 

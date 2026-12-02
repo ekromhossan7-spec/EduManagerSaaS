@@ -17,6 +17,7 @@ import { BulkImportModal, CsvExportButton } from '../ui/BulkCsvTools.tsx';
 import { DataTable, type ColumnDef } from '../ui/DataTable.tsx';
 import { ConfirmDialog, Modal } from '../ui/Modal.tsx';
 import { StatusText } from '../ui/StatusText.tsx';
+import { StudentProfileModal, type StudentProfileData } from './StudentProfileModal.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useUiConfig } from '../../context/ThemeUiContext.tsx';
 import { ApiError, apiFetch } from '../../lib/api.ts';
@@ -61,7 +62,7 @@ const STAFF_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org
 
 export function AcademicManagement({ section }: AcademicManagementProps) {
   const { user, addToast } = useAuth();
-  const { t } = useUiConfig();
+  const { t, logoUrl } = useUiConfig();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -206,16 +207,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   });
 
   // Student 360 Profile modal
-  const [student360, setStudent360] = useState<{
-    student: Record<string, unknown>;
-    enrollments: Array<Record<string, unknown>>;
-    guardians: Array<Record<string, unknown>>;
-    results: Array<Record<string, unknown>>;
-    dues: Array<Record<string, unknown>>;
-    payments: Array<Record<string, unknown>>;
-    auditLogs: Array<Record<string, unknown>>;
-  } | null>(null);
-  const [student360Tab, setStudent360Tab] = useState<'overview' | 'academic' | 'family' | 'results' | 'fees' | 'audit'>('overview');
+  const [student360, setStudent360] = useState<StudentProfileData | null>(null);
 
   // Guardian link modal
   const [linkModalOpen, setLinkModalOpen] = useState(false);
@@ -661,8 +653,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
 
   const openStudent360Profile = async (studentId: number) => {
     try {
-      const data = await apiFetch<typeof student360>(`/api/org/students/${studentId}/full-profile`);
-      setStudent360Tab('overview');
+      const data = await apiFetch<StudentProfileData>(`/api/org/students/${studentId}/full-profile`);
       setStudent360(data);
     } catch (err) {
       addToast('error', 'Failed to load Student 360 profile', err instanceof ApiError ? err.message : undefined);
@@ -3378,171 +3369,14 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         )}
       </Modal>
 
-      {/* Student 360° Profile Modal */}
-      <Modal
-        open={Boolean(student360)}
+      {/* Student 360° Full Profile, Print & PDF Download Modal */}
+      <StudentProfileModal
+        profile={student360}
         onClose={() => setStudent360(null)}
-        title={`Student 360° Profile: ${String(student360?.student?.full_name || '')}`}
-        description={`Permanent ID: ${String(student360?.student?.student_code || '')} · Admission: ${String(student360?.student?.admission_number || '')}`}
-        maxWidth="xl"
-      >
-        {student360 && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap gap-1 p-1 bg-slate-100 rounded-md">
-              {(canManageAcademic
-                ? (['overview', 'academic', 'family', 'results', 'fees', 'audit'] as const)
-                : (['overview', 'academic', 'family', 'results', 'fees'] as const)
-              ).map((tabKey) => (
-                <button
-                  key={tabKey}
-                  type="button"
-                  onClick={() => setStudent360Tab(tabKey)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded capitalize ${
-                    student360Tab === tabKey ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tabKey === 'fees' ? 'Fees & Payments' : tabKey === 'audit' ? 'Audit Trail' : tabKey}
-                </button>
-              ))}
-            </div>
-
-            {student360Tab === 'overview' && (
-              <div className="grid sm:grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded-md p-4 text-xs">
-                <div>
-                  <p className="text-slate-500">Current Class / Roll</p>
-                  <p className="font-semibold text-slate-900 mt-0.5">
-                    {String(student360.student.class_name || 'Unassigned')} · Roll {String(student360.student.roll_number || '—')}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-500">Date of Birth / Gender</p>
-                  <p className="font-medium text-slate-900 mt-0.5">
-                    {String(student360.student.date_of_birth || '—')} · {String(student360.student.gender || '—')}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-500">Blood Group / Birth Reg</p>
-                  <p className="font-medium text-slate-900 mt-0.5">
-                    {String(student360.student.blood_group || '—')} · {String(student360.student.birth_reg_no || '—')}
-                  </p>
-                </div>
-                <div className="sm:col-span-3">
-                  <p className="text-slate-500">Present Address</p>
-                  <p className="font-medium text-slate-900 mt-0.5">{String(student360.student.present_address || '—')}</p>
-                </div>
-              </div>
-            )}
-
-            {student360Tab === 'academic' && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 text-xs">
-                {student360.enrollments.length === 0 ? (
-                  <p className="p-4 text-slate-500">No session enrollment history recorded yet.</p>
-                ) : (
-                  student360.enrollments.map((en, i) => (
-                    <div key={i} className="px-4 py-2.5 flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-slate-900">
-                          Session {String(en.session_name)} — {String(en.class_name)}
-                        </p>
-                        <p className="text-slate-500">Roll: {String(en.roll_number || '—')}</p>
-                      </div>
-                      <StatusText status={String(en.status)} />
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {student360Tab === 'family' && (
-              <div className="space-y-3 text-xs">
-                <div className="grid sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-md p-4">
-                  <div>
-                    <p className="text-slate-500">Father</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{String(student360.student.father_name || '—')}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Mother</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{String(student360.student.mother_name || '—')}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Guardian Contact</p>
-                    <p className="font-mono text-slate-900 mt-0.5">{String(student360.student.guardian_phone || '—')}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Linked Guardian Accounts</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{student360.guardians.length} account(s)</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {student360Tab === 'results' && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 text-xs">
-                {student360.results.length === 0 ? (
-                  <p className="p-4 text-slate-500">No examination results generated yet.</p>
-                ) : (
-                  student360.results.map((res, i) => (
-                    <div key={i} className="px-4 py-2.5 flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-slate-900">
-                          {String(res.examination_name)} ({String(res.session_name)})
-                        </p>
-                        <p className="text-slate-500 tabular-nums">
-                          Score: {String(res.total_obtained)}/{String(res.total_full)} ({String(res.percentage)}%) · GPA {String(res.gpa)} ({String(res.grade)})
-                        </p>
-                      </div>
-                      <StatusText status={String(res.pass_fail)} />
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {student360Tab === 'fees' && (
-              <div className="space-y-3 text-xs">
-                <div className="border border-slate-200 rounded-md divide-y divide-slate-100">
-                  {student360.dues.length === 0 ? (
-                    <p className="p-4 text-slate-500">No fee dues recorded.</p>
-                  ) : (
-                    student360.dues.map((d, i) => (
-                      <div key={i} className="px-4 py-2.5 flex items-center justify-between">
-                        <div>
-                          <p className="font-medium text-slate-900">
-                            {String(d.fee_name)} ({String(d.billing_period)})
-                          </p>
-                          <p className="text-slate-500 tabular-nums">
-                            Amount: ৳{Number(d.amount).toLocaleString()} · Paid: ৳{Number(d.paid_amount).toLocaleString()}
-                          </p>
-                        </div>
-                        <StatusText status={String(d.status)} />
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-
-            {student360Tab === 'audit' && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 text-xs max-h-64 overflow-y-auto">
-                {student360.auditLogs.length === 0 ? (
-                  <p className="p-4 text-slate-500">No audit history for this student.</p>
-                ) : (
-                  student360.auditLogs.map((l, i) => (
-                    <div key={i} className="px-4 py-2.5">
-                      <p className="font-medium text-slate-900">
-                        {String(l.action_type)} · {String(l.field_name)} ({String(l.actor_name)})
-                      </p>
-                      <p className="text-slate-500 mt-0.5">
-                        {String(l.previous_value || '—')} → {String(l.new_value || '—')} · {String(l.created_at)}
-                      </p>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
+        institutionName={user?.organizationName || 'Educational Institution'}
+        institutionLogoUrl={logoUrl}
+        canViewAudit={canManageAcademic}
+      />
 
       {/* Reset Account Password Modal */}
       <Modal open={Boolean(resetPwTarget)} onClose={() => setResetPwTarget(null)} title="Reset Account Password" maxWidth="sm">

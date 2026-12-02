@@ -2,29 +2,32 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Award,
-  CheckCircle2,
+  Calendar,
   Download,
   Eye,
+  FileText,
   Filter,
-  FileSpreadsheet,
-  FolderArchive,
   GraduationCap,
   Layers,
-  MoreVertical,
+  Loader2,
   Pencil,
   Plus,
   Printer,
   RotateCcw,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   Upload,
   UserCheck,
-  UserX,
+  UserMinus,
   Users,
+  UserX,
+  X,
 } from 'lucide-react';
 import { StudentImportModal } from './StudentImportModal.tsx';
 import { StudentPdfReportModal } from './StudentPdfReportModal.tsx';
+import { StudentProfileModal, type StudentProfileData } from './StudentProfileModal.tsx';
 import { ConfirmDialog, Modal } from '../ui/Modal.tsx';
 import { StatusText } from '../ui/StatusText.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -38,31 +41,183 @@ import type {
   PlatformUserRecord,
   SectionRecord,
   StudentConfig,
+  StudentDashboardStats,
+  StudentDocumentItem,
+  StudentDropdownOptionsPayload,
 } from '../../types/index.ts';
+
+interface StudentFormState {
+  fullName: string;
+  fullNameEn: string;
+  email: string;
+  password: string;
+  mobile: string;
+  classId: string;
+  sectionId: string;
+  sessionId: string;
+  groupName: string;
+  shiftName: string;
+  academicStatus: string;
+  studentCode: string;
+  admissionNumber: string;
+  rollNumber: string;
+  dateOfBirth: string;
+  gender: string;
+  bloodGroup: string;
+  religion: string;
+  nationality: string;
+  birthRegNo: string;
+  previousInstitution: string;
+  fatherName: string;
+  fatherMobile: string;
+  motherName: string;
+  motherMobile: string;
+  guardianName: string;
+  guardianRelation: string;
+  guardianPhone: string;
+  guardianEmail: string;
+  guardianAddress: string;
+  presentAddress: string;
+  permanentAddress: string;
+  district: string;
+  upazila: string;
+  villageArea: string;
+  emergencyContact: string;
+  notes: string;
+  remarks: string;
+  admissionDate: string;
+  admissionStatus: string;
+  photoUrl: string;
+  documentsJson: string;
+}
+
+const DEFAULT_STATS: StudentDashboardStats = {
+  totalStudents: 0,
+  activeStudents: 0,
+  inactiveStudents: 0,
+  newAdmissions: 0,
+  maleStudents: 0,
+  femaleStudents: 0,
+  transferredStudents: 0,
+  graduatedStudents: 0,
+  pendingAdmissions: 0,
+};
+
+function createEmptyStudentForm(defaultAdmissionStatus = 'approved', defaultSessionId = ''): StudentFormState {
+  return {
+    fullName: '',
+    fullNameEn: '',
+    email: '',
+    password: '',
+    mobile: '',
+    classId: '',
+    sectionId: '',
+    sessionId: defaultSessionId,
+    groupName: '',
+    shiftName: '',
+    academicStatus: 'active',
+    studentCode: '',
+    admissionNumber: '',
+    rollNumber: '',
+    dateOfBirth: '',
+    gender: '',
+    bloodGroup: '',
+    religion: '',
+    nationality: 'Bangladeshi',
+    birthRegNo: '',
+    previousInstitution: '',
+    fatherName: '',
+    fatherMobile: '',
+    motherName: '',
+    motherMobile: '',
+    guardianName: '',
+    guardianRelation: 'Father',
+    guardianPhone: '',
+    guardianEmail: '',
+    guardianAddress: '',
+    presentAddress: '',
+    permanentAddress: '',
+    district: '',
+    upazila: '',
+    villageArea: '',
+    emergencyContact: '',
+    notes: '',
+    remarks: '',
+    admissionDate: new Date().toISOString().slice(0, 10),
+    admissionStatus: defaultAdmissionStatus,
+    photoUrl: '',
+    documentsJson: '[]',
+  };
+}
+
+function parseDocuments(raw: string | undefined): StudentDocumentItem[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export function StudentManagementModule() {
   const { user, addToast } = useAuth();
   const { logoUrl } = useUiConfig();
+
   const [loading, setLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // Database-driven dashboard & table state
+  const [stats, setStats] = useState<StudentDashboardStats>(DEFAULT_STATS);
   const [students, setStudents] = useState<PlatformUserRecord[]>([]);
-  const [classes, setClasses] = useState<ClassRecord[]>([]);
-  const [sections, setSections] = useState<SectionRecord[]>([]);
+
+  // Database-driven dropdown options
   const [sessions, setSessions] = useState<AcademicSessionRecord[]>([]);
+  const [allActiveClasses, setAllActiveClasses] = useState<ClassRecord[]>([]);
+  const [filterClasses, setFilterClasses] = useState<ClassRecord[]>([]);
+  const [filterSections, setFilterSections] = useState<SectionRecord[]>([]);
+  const [loadingFilterClasses, setLoadingFilterClasses] = useState(false);
+  const [loadingFilterSections, setLoadingFilterSections] = useState(false);
+
+  const [formClasses, setFormClasses] = useState<ClassRecord[]>([]);
+  const [formSections, setFormSections] = useState<SectionRecord[]>([]);
+  const [loadingFormClasses, setLoadingFormClasses] = useState(false);
+  const [loadingFormSections, setLoadingFormSections] = useState(false);
+  const [formDropdownError, setFormDropdownError] = useState<string | null>(null);
+
+  const [changeClasses, setChangeClasses] = useState<ClassRecord[]>([]);
+  const [changeSections, setChangeSections] = useState<SectionRecord[]>([]);
+  const [loadingChangeSections, setLoadingChangeSections] = useState(false);
+
+  const [availableGroups, setAvailableGroups] = useState<string[]>([]);
+  const [availableShifts, setAvailableShifts] = useState<string[]>([]);
+  const [enableGroups, setEnableGroups] = useState(false);
+  const [enableShifts, setEnableShifts] = useState(false);
+  const [genderOptions, setGenderOptions] = useState<string[]>([]);
+  const [bloodGroupOptions, setBloodGroupOptions] = useState<string[]>([]);
+  const [studentStatusOptions, setStudentStatusOptions] = useState<Array<{ value: string; label: string }>>([]);
+  const [admissionStatusOptions, setAdmissionStatusOptions] = useState<Array<{ value: string; label: string }>>([]);
+
   const [studentConfig, setStudentConfig] = useState<StudentConfig>({
     studentIdPrefix: 'ST-',
     admissionNumberPrefix: 'ADM-',
     defaultAdmissionStatus: 'approved',
     requiredFields: ['fullName', 'email', 'classId'],
     requiredDocuments: ['Birth Certificate'],
+    enableGroups: false,
+    availableGroups: [],
+    enableShifts: false,
+    availableShifts: [],
   });
+  const [groupsText, setGroupsText] = useState('');
+  const [shiftsText, setShiftsText] = useState('');
 
   // Filtering state
   const [searchQuery, setSearchQuery] = useState('');
+  const [sessionFilter, setSessionFilter] = useState('all');
   const [classFilter, setClassFilter] = useState('all');
   const [sectionFilter, setSectionFilter] = useState('all');
-  const [sessionFilter, setSessionFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [admissionStatusFilter, setAdmissionStatusFilter] = useState('all');
   const [genderFilter, setGenderFilter] = useState('all');
@@ -71,15 +226,18 @@ export function StudentManagementModule() {
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [kpiFilterActive, setKpiFilterActive] = useState<string | null>(null);
 
-  // Column visibility
+  // Column visibility (showing all required columns by default)
   const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>({
+    photo: true,
     studentCode: true,
     admissionNumber: true,
-    photo: true,
     name: true,
-    fatherName: true,
-    mobile: true,
-    classSection: true,
+    className: true,
+    sectionName: true,
+    rollNumber: true,
+    gender: true,
+    guardianName: true,
+    guardianPhone: true,
     session: true,
     admissionDate: true,
     status: true,
@@ -96,19 +254,10 @@ export function StudentManagementModule() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [studentModalOpen, setStudentModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<PlatformUserRecord | null>(null);
+  const [generatingCodes, setGeneratingCodes] = useState(false);
 
   // 360 Profile modal
-  const [student360, setStudent360] = useState<{
-    student: PlatformUserRecord;
-    enrollments: Array<Record<string, unknown>>;
-    promotions: Array<Record<string, unknown>>;
-    results: Array<Record<string, unknown>>;
-    assignments: Array<Record<string, unknown>>;
-    payments: Array<Record<string, unknown>>;
-    dues: Array<Record<string, unknown>>;
-    auditLogs: Array<Record<string, unknown>>;
-  } | null>(null);
-  const [student360Tab, setStudent360Tab] = useState<'overview' | 'academic' | 'family' | 'results' | 'fees' | 'audit'>('overview');
+  const [student360, setStudent360] = useState<StudentProfileData | null>(null);
 
   // Action Modals
   const [admissionUpdateTarget, setAdmissionUpdateTarget] = useState<PlatformUserRecord | null>(null);
@@ -121,153 +270,427 @@ export function StudentManagementModule() {
   const [archiveTarget, setArchiveTarget] = useState<PlatformUserRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PlatformUserRecord | null>(null);
 
-  // Form State for Student Add/Edit
-  const [studentForm, setStudentForm] = useState({
-    fullName: '',
-    email: '',
-    password: '',
-    mobile: '',
-    classId: '',
-    sectionId: '',
-    sessionId: '',
-    studentCode: '',
-    admissionNumber: '',
-    rollNumber: '',
-    dateOfBirth: '',
-    gender: 'Male',
-    bloodGroup: '',
-    birthRegNo: '',
-    fatherName: '',
-    fatherMobile: '',
-    motherName: '',
-    motherMobile: '',
-    guardianPhone: '',
-    guardianEmail: '',
-    guardianRelation: 'Father',
-    presentAddress: '',
-    permanentAddress: '',
-    admissionDate: new Date().toISOString().slice(0, 10),
-    admissionStatus: 'approved',
-    photoUrl: '',
-    documentsJson: '[]',
-  });
+  // Student Form State & Document Draft
+  const [studentForm, setStudentForm] = useState<StudentFormState>(() => createEmptyStudentForm());
+  const [docNameInput, setDocNameInput] = useState('');
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadDropdownOptions = useCallback(async () => {
     try {
-      const [usersRes, classesRes, sectionsRes, sessionsRes, settingsRes] = await Promise.all([
-        apiFetch<{ users: PlatformUserRecord[] }>('/api/org/users?role=student'),
-        apiFetch<{ classes: ClassRecord[] }>('/api/org/classes'),
-        apiFetch<{ sections: SectionRecord[] }>('/api/org/sections'),
-        apiFetch<{ sessions: AcademicSessionRecord[] }>('/api/org/sessions'),
-        apiFetch<{ settings?: { studentConfig?: StudentConfig } }>('/api/org/settings'),
-      ]);
-      setStudents(usersRes.users || []);
-      setClasses(classesRes.classes || []);
-      setSections(sectionsRes.sections || []);
-      setSessions(sessionsRes.sessions || []);
-      if (settingsRes.settings?.studentConfig) {
-        setStudentConfig(settingsRes.settings.studentConfig);
+      const payload = await apiFetch<StudentDropdownOptionsPayload>('/api/org/students/dropdown-options');
+      setSessions(payload.sessions || []);
+      setAllActiveClasses(payload.classes || []);
+      setFilterClasses(payload.classes || []);
+      setChangeClasses(payload.classes || []);
+      setAvailableGroups(payload.groups || []);
+      setAvailableShifts(payload.shifts || []);
+      setEnableGroups(Boolean(payload.enableGroups));
+      setEnableShifts(Boolean(payload.enableShifts));
+      setGenderOptions(payload.genders || []);
+      setBloodGroupOptions(payload.bloodGroups || []);
+      setStudentStatusOptions(payload.studentStatuses || []);
+      setAdmissionStatusOptions(payload.admissionStatuses || []);
+      if (payload.studentConfig) {
+        setStudentConfig(payload.studentConfig);
+        setGroupsText((payload.studentConfig.availableGroups || []).join(', '));
+        setShiftsText((payload.studentConfig.availableShifts || []).join(', '));
       }
     } catch (err: unknown) {
-      addToast('error', 'Failed to load student data', err instanceof ApiError ? err.message : undefined);
-    } finally {
-      setLoading(false);
+      addToast('error', 'Failed to load academic dropdown options', err instanceof ApiError ? err.message : undefined);
     }
   }, [addToast]);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setDashboardError(null);
+    try {
+      const qs = new URLSearchParams();
+      if (dateFrom) qs.set('dateFrom', dateFrom);
+      if (dateTo) qs.set('dateTo', dateTo);
+      if (sessionFilter !== 'all') qs.set('sessionId', sessionFilter);
+      if (classFilter !== 'all') qs.set('classId', classFilter);
+      if (sectionFilter !== 'all') qs.set('sectionId', sectionFilter);
+      if (genderFilter !== 'all') qs.set('gender', genderFilter);
+      if (statusFilter !== 'all') qs.set('status', statusFilter);
+      if (admissionStatusFilter !== 'all') qs.set('admissionStatus', admissionStatusFilter);
+      if (searchQuery.trim()) qs.set('search', searchQuery.trim());
 
-  // Computed KPIs
-  const kpis = useMemo(() => {
-    const total = students.length;
-    const active = students.filter((s) => s.status === 'active' && !s.is_archived).length;
-    const pending = students.filter((s) => (s.admission_status || '').toLowerCase() === 'pending').length;
-    const newAdmissions = students.filter((s) => {
-      const admDate = s.admission_date || s.created_at?.slice(0, 10) || '';
-      if (!admDate) return false;
-      const diffDays = (Date.now() - new Date(admDate).getTime()) / (1000 * 3600 * 24);
-      return diffDays <= 30;
-    }).length;
-    const inactive = students.filter((s) => s.status === 'inactive' || s.is_archived).length;
-    return { total, active, pending, newAdmissions, inactive };
-  }, [students]);
-
-  // Filtered Students
-  const filteredStudents = useMemo(() => {
-    return students.filter((s) => {
-      if (kpiFilterActive === 'active' && (s.status !== 'active' || s.is_archived)) return false;
-      if (kpiFilterActive === 'pending' && (s.admission_status || '').toLowerCase() !== 'pending') return false;
-      if (kpiFilterActive === 'new' && !s.created_at?.startsWith(new Date().toISOString().slice(0, 7))) return false;
-      if (kpiFilterActive === 'inactive' && s.status !== 'inactive' && !s.is_archived) return false;
-
-      if (statusFilter === 'archived' && !s.is_archived) return false;
-      if (statusFilter === 'active' && (s.status !== 'active' || s.is_archived)) return false;
-      if (statusFilter === 'inactive' && (s.status !== 'inactive' || s.is_archived)) return false;
-
-      if (admissionStatusFilter !== 'all' && (s.admission_status || 'approved').toLowerCase() !== admissionStatusFilter) {
-        return false;
-      }
-      if (classFilter !== 'all' && String(s.class_id) !== classFilter) return false;
-      if (sectionFilter !== 'all' && String(s.section_id) !== sectionFilter) return false;
-      if (sessionFilter !== 'all' && String(s.session_id) !== sessionFilter) return false;
-      if (genderFilter !== 'all' && (s.gender || '').toLowerCase() !== genderFilter.toLowerCase()) return false;
-
-      if (dateFrom && (s.admission_date || s.created_at?.slice(0, 10) || '') < dateFrom) return false;
-      if (dateTo && (s.admission_date || s.created_at?.slice(0, 10) || '') > dateTo) return false;
-
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchName = (s.full_name || '').toLowerCase().includes(q);
-        const matchId = (s.student_code || '').toLowerCase().includes(q);
-        const matchAdm = (s.admission_number || '').toLowerCase().includes(q);
-        const matchPhone = (s.mobile || s.guardian_phone || '').toLowerCase().includes(q);
-        const matchFather = (s.father_name || '').toLowerCase().includes(q);
-        const matchMother = (s.mother_name || '').toLowerCase().includes(q);
-        if (!matchName && !matchId && !matchAdm && !matchPhone && !matchFather && !matchMother) return false;
-      }
-
-      return true;
-    });
+      const res = await apiFetch<{ stats: StudentDashboardStats; students: PlatformUserRecord[] }>(
+        `/api/org/students/dashboard?${qs.toString()}`
+      );
+      setStats(res.stats || DEFAULT_STATS);
+      setStudents(res.students || []);
+    } catch (err: unknown) {
+      const msg = err instanceof ApiError ? err.message : 'Unable to load student dashboard data.';
+      setDashboardError(msg);
+      addToast('error', 'Failed to load student dashboard', msg);
+    } finally {
+      setLoading(false);
+    }
   }, [
-    students,
-    kpiFilterActive,
-    statusFilter,
-    admissionStatusFilter,
-    classFilter,
-    sectionFilter,
-    sessionFilter,
-    genderFilter,
+    addToast,
     dateFrom,
     dateTo,
+    sessionFilter,
+    classFilter,
+    sectionFilter,
+    genderFilter,
+    statusFilter,
+    admissionStatusFilter,
     searchQuery,
   ]);
 
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadDropdownOptions(), loadDashboard()]);
+  }, [loadDropdownOptions, loadDashboard]);
+
+  useEffect(() => {
+    loadDropdownOptions();
+  }, [loadDropdownOptions]);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
+
+  // Cascading Filter Dropdowns: Academic Year -> Classes
+  useEffect(() => {
+    let active = true;
+    const fetchClassesForFilter = async () => {
+      setLoadingFilterClasses(true);
+      try {
+        const qs = new URLSearchParams({ status: 'active' });
+        if (sessionFilter !== 'all') qs.set('sessionId', sessionFilter);
+        const res = await apiFetch<{ classes: ClassRecord[] }>(`/api/org/classes?${qs.toString()}`);
+        if (active) setFilterClasses(res.classes || []);
+      } catch {
+        if (active) setFilterClasses([]);
+      } finally {
+        if (active) setLoadingFilterClasses(false);
+      }
+    };
+    fetchClassesForFilter();
+    return () => {
+      active = false;
+    };
+  }, [sessionFilter]);
+
+  // Cascading Filter Dropdowns: Class -> Sections
+  useEffect(() => {
+    let active = true;
+    if (classFilter === 'all') {
+      setFilterSections([]);
+      return;
+    }
+    const fetchSectionsForFilter = async () => {
+      setLoadingFilterSections(true);
+      try {
+        const res = await apiFetch<{ sections: SectionRecord[] }>(`/api/org/sections?classId=${encodeURIComponent(classFilter)}`);
+        if (active) setFilterSections(res.sections || []);
+      } catch {
+        if (active) setFilterSections([]);
+      } finally {
+        if (active) setLoadingFilterSections(false);
+      }
+    };
+    fetchSectionsForFilter();
+    return () => {
+      active = false;
+    };
+  }, [classFilter]);
+
+  // Cascading Form Dropdowns: Academic Year -> Classes
+  useEffect(() => {
+    if (!studentModalOpen) return;
+    if (!studentForm.sessionId) {
+      setFormClasses([]);
+      return;
+    }
+    let active = true;
+    const fetchFormClasses = async () => {
+      setLoadingFormClasses(true);
+      setFormDropdownError(null);
+      try {
+        const res = await apiFetch<{ classes: ClassRecord[] }>(
+          `/api/org/classes?status=active&sessionId=${encodeURIComponent(studentForm.sessionId)}`
+        );
+        if (active) setFormClasses(res.classes || []);
+      } catch (err) {
+        if (active) {
+          setFormClasses([]);
+          setFormDropdownError(err instanceof ApiError ? err.message : 'Failed to load classes for selected academic year.');
+        }
+      } finally {
+        if (active) setLoadingFormClasses(false);
+      }
+    };
+    fetchFormClasses();
+    return () => {
+      active = false;
+    };
+  }, [studentModalOpen, studentForm.sessionId]);
+
+  // Cascading Form Dropdowns: Class -> Sections
+  useEffect(() => {
+    if (!studentModalOpen) return;
+    if (!studentForm.classId) {
+      setFormSections([]);
+      return;
+    }
+    let active = true;
+    const fetchFormSections = async () => {
+      setLoadingFormSections(true);
+      setFormDropdownError(null);
+      try {
+        const res = await apiFetch<{ sections: SectionRecord[] }>(
+          `/api/org/sections?classId=${encodeURIComponent(studentForm.classId)}`
+        );
+        if (active) setFormSections(res.sections || []);
+      } catch (err) {
+        if (active) {
+          setFormSections([]);
+          setFormDropdownError(err instanceof ApiError ? err.message : 'Failed to load sections for selected class.');
+        }
+      } finally {
+        if (active) setLoadingFormSections(false);
+      }
+    };
+    fetchFormSections();
+    return () => {
+      active = false;
+    };
+  }, [studentModalOpen, studentForm.classId]);
+
+  // Cascading Change Class Modal: Class -> Sections
+  useEffect(() => {
+    if (!classChangeTarget || !newClassId) {
+      setChangeSections([]);
+      return;
+    }
+    let active = true;
+    const fetchChangeSections = async () => {
+      setLoadingChangeSections(true);
+      try {
+        const res = await apiFetch<{ sections: SectionRecord[] }>(`/api/org/sections?classId=${encodeURIComponent(newClassId)}`);
+        if (active) setChangeSections(res.sections || []);
+      } catch {
+        if (active) setChangeSections([]);
+      } finally {
+        if (active) setLoadingChangeSections(false);
+      }
+    };
+    fetchChangeSections();
+    return () => {
+      active = false;
+    };
+  }, [classChangeTarget, newClassId]);
+
+  // Handle New Admissions KPI local date highlight (when clicking New Admissions without custom dates)
+  const displayedStudents = useMemo(() => {
+    if (kpiFilterActive !== 'new') return students;
+    if (dateFrom || dateTo) return students;
+    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    return students.filter((s) => (s.admission_date || s.created_at?.slice(0, 10) || '') >= cutoff);
+  }, [students, kpiFilterActive, dateFrom, dateTo]);
+
+  const handleKpiClick = (key: string) => {
+    if (kpiFilterActive === key || key === 'all') {
+      setKpiFilterActive(null);
+      setStatusFilter('all');
+      setGenderFilter('all');
+      return;
+    }
+    setKpiFilterActive(key);
+    if (key === 'active') {
+      setStatusFilter('active');
+      setGenderFilter('all');
+    } else if (key === 'inactive') {
+      setStatusFilter('inactive');
+      setGenderFilter('all');
+    } else if (key === 'transferred') {
+      setStatusFilter('transferred');
+      setGenderFilter('all');
+    } else if (key === 'graduated') {
+      setStatusFilter('graduated');
+      setGenderFilter('all');
+    } else if (key === 'male') {
+      setStatusFilter('all');
+      setGenderFilter('Male');
+    } else if (key === 'female') {
+      setStatusFilter('all');
+      setGenderFilter('Female');
+    } else if (key === 'new') {
+      setStatusFilter('all');
+      setGenderFilter('all');
+    }
+  };
+
+  const resetAllFilters = () => {
+    setSearchQuery('');
+    setSessionFilter('all');
+    setClassFilter('all');
+    setSectionFilter('all');
+    setStatusFilter('all');
+    setAdmissionStatusFilter('all');
+    setGenderFilter('all');
+    setDateFrom('');
+    setDateTo('');
+    setKpiFilterActive(null);
+  };
+
+  const handleGenerateNextCodes = async () => {
+    setGeneratingCodes(true);
+    try {
+      const res = await apiFetch<{ studentCode: string; admissionNumber: string }>('/api/org/students/next-codes');
+      setStudentForm((prev) => ({
+        ...prev,
+        studentCode: res.studentCode,
+        admissionNumber: res.admissionNumber,
+      }));
+    } catch (err: unknown) {
+      addToast('error', 'Failed to generate codes', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setGeneratingCodes(false);
+    }
+  };
+
+  const openNewStudentModal = async () => {
+    setEditingStudent(null);
+    setFormDropdownError(null);
+    const activeSession = sessions.find((s) => s.status === 'active') || sessions[0];
+    const defaultSessionId = activeSession ? String(activeSession.id) : '';
+    const baseForm = createEmptyStudentForm(studentConfig.defaultAdmissionStatus || 'approved', defaultSessionId);
+    if (genderOptions.length > 0) baseForm.gender = genderOptions[0];
+    if (studentStatusOptions.length > 0) baseForm.academicStatus = studentStatusOptions[0].value;
+    setStudentForm(baseForm);
+    setDocNameInput('');
+    setStudentModalOpen(true);
+
+    try {
+      setGeneratingCodes(true);
+      const codes = await apiFetch<{ studentCode: string; admissionNumber: string }>('/api/org/students/next-codes');
+      setStudentForm((prev) => ({
+        ...prev,
+        studentCode: codes.studentCode,
+        admissionNumber: codes.admissionNumber,
+      }));
+    } catch {
+      // Fallback handled on server if left blank
+    } finally {
+      setGeneratingCodes(false);
+    }
+  };
+
+  const openEditStudentModal = (st: PlatformUserRecord) => {
+    setEditingStudent(st);
+    setFormDropdownError(null);
+    const activeSession = sessions.find((s) => s.status === 'active') || sessions[0];
+    setStudentForm({
+      fullName: st.full_name || '',
+      fullNameEn: st.full_name_en || '',
+      email: st.email || '',
+      password: '',
+      mobile: st.mobile || '',
+      classId: st.class_id ? String(st.class_id) : '',
+      sectionId: st.section_id ? String(st.section_id) : '',
+      sessionId: st.session_id ? String(st.session_id) : activeSession ? String(activeSession.id) : '',
+      groupName: st.group_name || '',
+      shiftName: st.shift_name || '',
+      academicStatus: st.academic_status || (st.status === 'inactive' ? 'inactive' : 'active'),
+      studentCode: st.student_code || '',
+      admissionNumber: st.admission_number || '',
+      rollNumber: st.roll_number || '',
+      dateOfBirth: st.date_of_birth || '',
+      gender: st.gender || genderOptions[0] || '',
+      bloodGroup: st.blood_group || '',
+      religion: st.religion || '',
+      nationality: st.nationality || 'Bangladeshi',
+      birthRegNo: st.birth_reg_no || '',
+      previousInstitution: st.previous_institution || '',
+      fatherName: st.father_name || '',
+      fatherMobile: st.father_mobile || '',
+      motherName: st.mother_name || '',
+      motherMobile: st.mother_mobile || '',
+      guardianName: st.guardian_name || '',
+      guardianRelation: st.guardian_relation || 'Father',
+      guardianPhone: st.guardian_phone || '',
+      guardianEmail: st.guardian_email || '',
+      guardianAddress: st.guardian_address || '',
+      presentAddress: st.present_address || '',
+      permanentAddress: st.permanent_address || '',
+      district: st.district || '',
+      upazila: st.upazila || '',
+      villageArea: st.village_area || '',
+      emergencyContact: st.emergency_contact || '',
+      notes: st.notes || '',
+      remarks: st.remarks || '',
+      admissionDate: st.admission_date || st.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+      admissionStatus: st.admission_status || 'approved',
+      photoUrl: st.photo_url || '',
+      documentsJson: st.documents_json || '[]',
+    });
+    setDocNameInput('');
+    setStudentModalOpen(true);
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const allowed = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+    if (!allowed.includes(file.type.toLowerCase())) {
+      addToast('error', 'Unsupported Photo Format', 'Please upload a PNG, JPG, WebP, or GIF image.');
+      return;
+    }
+    if (file.size > 500 * 1024) {
+      addToast('error', 'Photo Too Large', 'Please choose an image smaller than 500 KB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setStudentForm((prev) => ({ ...prev, photoUrl: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleDocumentUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 400 * 1024) {
+      addToast('error', 'Document Too Large', 'Please keep attached files under 400 KB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        const currentDocs = parseDocuments(studentForm.documentsJson);
+        const label = docNameInput.trim() || file.name;
+        const nextDocs: StudentDocumentItem[] = [
+          ...currentDocs,
+          {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: label,
+            url: reader.result as string,
+            uploadDate: new Date().toISOString().slice(0, 10),
+          },
+        ];
+        setStudentForm((prev) => ({ ...prev, documentsJson: JSON.stringify(nextDocs) }));
+        setDocNameInput('');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemoveDocument = (docId: string) => {
+    const nextDocs = parseDocuments(studentForm.documentsJson).filter((d) => d.id !== docId);
+    setStudentForm((prev) => ({ ...prev, documentsJson: JSON.stringify(nextDocs) }));
+  };
+
   const openStudent360Profile = async (studentUserId: number) => {
     try {
-      const res = await apiFetch<{
-        student: PlatformUserRecord;
-        enrollments: Array<Record<string, unknown>>;
-        promotions: Array<Record<string, unknown>>;
-        results: Array<Record<string, unknown>>;
-        assignments: Array<Record<string, unknown>>;
-        payments: Array<Record<string, unknown>>;
-        dues: Array<Record<string, unknown>>;
-        auditHistory: Array<Record<string, unknown>>;
-      }>(`/api/org/students/${studentUserId}/full-profile`);
-      setStudent360({
-        student: res.student,
-        enrollments: res.enrollments || [],
-        promotions: res.promotions || [],
-        results: res.results || [],
-        assignments: res.assignments || [],
-        payments: res.payments || [],
-        dues: res.dues || [],
-        auditLogs: res.auditHistory || [],
-      });
-      setStudent360Tab('overview');
+      const res = await apiFetch<StudentProfileData>(`/api/org/students/${studentUserId}/full-profile`);
+      setStudent360(res);
     } catch (err: unknown) {
       addToast('error', 'Failed to load student profile', err instanceof ApiError ? err.message : undefined);
     }
@@ -280,32 +703,48 @@ export function StudentManagementModule() {
       const payload = {
         role: 'student',
         fullName: studentForm.fullName,
+        fullNameEn: studentForm.fullNameEn,
         email: studentForm.email,
         password: editingStudent ? undefined : (studentForm.password || 'Student@2026'),
         mobile: studentForm.mobile,
         classId: studentForm.classId ? Number(studentForm.classId) : null,
         sectionId: studentForm.sectionId ? Number(studentForm.sectionId) : null,
         sessionId: studentForm.sessionId ? Number(studentForm.sessionId) : null,
+        groupName: studentForm.groupName,
+        shiftName: studentForm.shiftName,
+        academicStatus: studentForm.academicStatus,
         studentCode: studentForm.studentCode,
         admissionNumber: studentForm.admissionNumber,
         rollNumber: studentForm.rollNumber,
         dateOfBirth: studentForm.dateOfBirth,
         gender: studentForm.gender,
         bloodGroup: studentForm.bloodGroup,
+        religion: studentForm.religion,
+        nationality: studentForm.nationality,
         birthRegNo: studentForm.birthRegNo,
+        previousInstitution: studentForm.previousInstitution,
         fatherName: studentForm.fatherName,
         fatherMobile: studentForm.fatherMobile,
         motherName: studentForm.motherName,
         motherMobile: studentForm.motherMobile,
-        guardianPhone: studentForm.guardianPhone,
+        guardianName: studentForm.guardianName || studentForm.fatherName,
+        guardianPhone: studentForm.guardianPhone || studentForm.fatherMobile,
         guardianEmail: studentForm.guardianEmail,
         guardianRelation: studentForm.guardianRelation,
+        guardianAddress: studentForm.guardianAddress,
         presentAddress: studentForm.presentAddress,
         permanentAddress: studentForm.permanentAddress,
+        district: studentForm.district,
+        upazila: studentForm.upazila,
+        villageArea: studentForm.villageArea,
+        emergencyContact: studentForm.emergencyContact,
+        notes: studentForm.notes,
+        remarks: studentForm.remarks,
         admissionDate: studentForm.admissionDate,
         admissionStatus: studentForm.admissionStatus,
         photoUrl: studentForm.photoUrl,
-        status: editingStudent ? editingStudent.status : 'active',
+        documentsJson: studentForm.documentsJson,
+        status: studentForm.academicStatus === 'inactive' ? 'inactive' : 'active',
       };
 
       if (editingStudent) {
@@ -324,7 +763,7 @@ export function StudentManagementModule() {
 
       setStudentModalOpen(false);
       setEditingStudent(null);
-      await loadData();
+      await refreshAll();
     } catch (err: unknown) {
       addToast('error', 'Failed to save student', err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -335,17 +774,27 @@ export function StudentManagementModule() {
   const handleExportExcel = (scope: 'all' | 'filtered' | 'selected') => {
     const list =
       scope === 'selected'
-        ? students.filter((s) => selectedStudentIds.includes(s.id))
-        : scope === 'filtered'
-          ? filteredStudents
-          : students;
+        ? displayedStudents.filter((s) => selectedStudentIds.includes(s.id))
+        : displayedStudents;
 
     exportToExcelXls({
       filename: `student-records-${scope}-${new Date().toISOString().slice(0, 10)}.xls`,
       sheetName: 'Students',
       title: `${user?.organizationName || 'Institution'} — Student Records Report`,
       subtitle: `Scope: ${scope.toUpperCase()} · Generated: ${new Date().toLocaleString()}`,
-      columns: ['Student ID', 'Admission Number', 'Student Name', 'Class', 'Section', 'Roll', 'Guardian Phone', 'Status', 'Admission Status'],
+      columns: [
+        'Student ID',
+        'Admission Number',
+        'Student Name',
+        'Class',
+        'Section',
+        'Roll',
+        'Gender',
+        'Guardian Name',
+        'Guardian Phone',
+        'Status',
+        'Admission Status',
+      ],
       rows: list.map((s) => [
         s.student_code || '',
         s.admission_number || '',
@@ -353,8 +802,10 @@ export function StudentManagementModule() {
         s.class_name || '',
         s.section_name || '',
         s.roll_number || '',
-        s.guardian_phone || s.mobile || '',
-        s.status || '',
+        s.gender || '',
+        s.guardian_name || s.father_name || '',
+        s.guardian_phone || s.father_mobile || s.mobile || '',
+        s.academic_status || s.status || '',
         s.admission_status || 'approved',
       ]),
     });
@@ -363,10 +814,8 @@ export function StudentManagementModule() {
   const handleExportCsv = (scope: 'all' | 'filtered' | 'selected') => {
     const list =
       scope === 'selected'
-        ? students.filter((s) => selectedStudentIds.includes(s.id))
-        : scope === 'filtered'
-          ? filteredStudents
-          : students;
+        ? displayedStudents.filter((s) => selectedStudentIds.includes(s.id))
+        : displayedStudents;
 
     const columns: CsvColumnDef<PlatformUserRecord>[] = [
       { header: 'student_code', accessor: (s: PlatformUserRecord) => s.student_code || '' },
@@ -377,12 +826,28 @@ export function StudentManagementModule() {
       { header: 'section_name', accessor: (s: PlatformUserRecord) => s.section_name || '' },
       { header: 'roll_number', accessor: (s: PlatformUserRecord) => s.roll_number || '' },
       { header: 'gender', accessor: (s: PlatformUserRecord) => s.gender || '' },
-      { header: 'guardian_phone', accessor: (s: PlatformUserRecord) => s.guardian_phone || '' },
-      { header: 'status', accessor: (s: PlatformUserRecord) => s.status || '' },
+      { header: 'guardian_name', accessor: (s: PlatformUserRecord) => s.guardian_name || s.father_name || '' },
+      { header: 'guardian_phone', accessor: (s: PlatformUserRecord) => s.guardian_phone || s.mobile || '' },
+      { header: 'academic_status', accessor: (s: PlatformUserRecord) => s.academic_status || s.status || '' },
       { header: 'admission_status', accessor: (s: PlatformUserRecord) => s.admission_status || 'approved' },
     ];
     exportToCsv(`student-records-${scope}.csv`, columns, list);
   };
+
+  const attachedDocuments = useMemo(() => parseDocuments(studentForm.documentsJson), [studentForm.documentsJson]);
+
+  const kpiCards = [
+    { key: 'all', label: 'Total Students', count: stats.totalStudents, color: 'text-slate-900', icon: Users },
+    { key: 'active', label: 'Active Students', count: stats.activeStudents, color: 'text-emerald-700', icon: UserCheck },
+    { key: 'inactive', label: 'Inactive Students', count: stats.inactiveStudents, color: 'text-slate-600', icon: UserX },
+    { key: 'new', label: 'New Admissions', count: stats.newAdmissions, color: 'text-blue-700', icon: GraduationCap },
+    { key: 'male', label: 'Male Students', count: stats.maleStudents, color: 'text-indigo-700', icon: Users },
+    { key: 'female', label: 'Female Students', count: stats.femaleStudents, color: 'text-rose-700', icon: Users },
+    { key: 'transferred', label: 'Transferred Students', count: stats.transferredStudents, color: 'text-amber-700', icon: UserMinus },
+    { key: 'graduated', label: 'Graduated Students', count: stats.graduatedStudents, color: 'text-teal-700', icon: Award },
+  ];
+
+  const visibleColCount = Object.values(visibleColumns).filter(Boolean).length + 2;
 
   return (
     <div className="space-y-6">
@@ -397,39 +862,7 @@ export function StudentManagementModule() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setEditingStudent(null);
-              setStudentForm({
-                fullName: '',
-                email: '',
-                password: '',
-                mobile: '',
-                classId: '',
-                sectionId: '',
-                sessionId: sessions.find((s) => s.status === 'active')?.id ? String(sessions.find((s) => s.status === 'active')?.id) : '',
-                studentCode: `${studentConfig.studentIdPrefix}${Math.floor(1000 + Math.random() * 9000)}`,
-                admissionNumber: `${studentConfig.admissionNumberPrefix}${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
-                rollNumber: '',
-                dateOfBirth: '',
-                gender: 'Male',
-                bloodGroup: '',
-                birthRegNo: '',
-                fatherName: '',
-                fatherMobile: '',
-                motherName: '',
-                motherMobile: '',
-                guardianPhone: '',
-                guardianEmail: '',
-                guardianRelation: 'Father',
-                presentAddress: '',
-                permanentAddress: '',
-                admissionDate: new Date().toISOString().slice(0, 10),
-                admissionStatus: studentConfig.defaultAdmissionStatus || 'approved',
-                photoUrl: '',
-                documentsJson: '[]',
-              });
-              setStudentModalOpen(true);
-            }}
+            onClick={openNewStudentModal}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -489,36 +922,30 @@ export function StudentManagementModule() {
             type="button"
             onClick={() => setSettingsModalOpen(true)}
             className="p-2 text-slate-600 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
-            title="Student Settings & Prefixes"
+            title="Student Settings, Groups & Shifts"
           >
             <Settings className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Summary KPI Cards (Clickable for Filtering) */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        {[
-          { key: 'all', label: 'Total Students', count: kpis.total, color: 'text-slate-900', icon: Users },
-          { key: 'active', label: 'Active Students', count: kpis.active, color: 'text-emerald-700', icon: UserCheck },
-          { key: 'new', label: 'New Admissions', count: kpis.newAdmissions, color: 'text-blue-700', icon: GraduationCap },
-          { key: 'pending', label: 'Pending Admissions', count: kpis.pending, color: 'text-amber-700', icon: Filter },
-          { key: 'inactive', label: 'Inactive / Archived', count: kpis.inactive, color: 'text-slate-600', icon: UserX },
-        ].map((kpi) => {
+      {/* 8 Database-Driven Dashboard KPI Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+        {kpiCards.map((kpi) => {
           const Icon = kpi.icon;
           const isActive = kpiFilterActive === kpi.key || (kpi.key === 'all' && !kpiFilterActive);
           return (
             <button
               key={kpi.key}
               type="button"
-              onClick={() => setKpiFilterActive(kpiFilterActive === kpi.key ? null : kpi.key)}
-              className={`p-4 rounded-lg border text-left transition-all cursor-pointer bg-white ${
+              onClick={() => handleKpiClick(kpi.key)}
+              className={`p-3.5 rounded-lg border text-left transition-all cursor-pointer bg-white ${
                 isActive ? 'ring-2 ring-blue-600 border-blue-600 shadow-sm' : 'border-slate-200 hover:border-slate-300'
               }`}
             >
-              <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
-                <span>{kpi.label}</span>
-                <Icon className="w-4 h-4 text-slate-400" />
+              <div className="flex items-center justify-between gap-1 text-[11px] text-slate-500 font-medium">
+                <span className="truncate">{kpi.label}</span>
+                <Icon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </div>
               <p className={`text-2xl font-bold font-mono tabular-nums mt-2 ${kpi.color}`}>
                 {loading ? '—' : kpi.count}
@@ -528,42 +955,110 @@ export function StudentManagementModule() {
         })}
       </div>
 
-      {/* Filter Bar & Search */}
+      {dashboardError && (
+        <div className="bg-red-50 border border-red-200 text-red-700 rounded-md px-4 py-3 text-xs flex items-center justify-between gap-3">
+          <span>{dashboardError}</span>
+          <button
+            type="button"
+            onClick={refreshAll}
+            className="px-2.5 py-1 bg-white border border-red-300 rounded font-medium hover:bg-red-100"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* Filter Bar, Date Range & Search */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[240px]">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by student name, ID, admission number, phone, father/mother name..."
+              placeholder="Search by student name, ID, admission number, roll, phone, father name..."
               className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
-              value={classFilter}
-              onChange={(e) => setClassFilter(e.target.value)}
+              value={sessionFilter}
+              onChange={(e) => {
+                setSessionFilter(e.target.value);
+                setClassFilter('all');
+                setSectionFilter('all');
+              }}
               className="px-3 py-2 text-xs border border-slate-300 rounded-md bg-white text-slate-700"
             >
-              <option value="all">All Classes</option>
-              {classes.map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name}
+              <option value="all">All Academic Years</option>
+              {sessions.map((ses) => (
+                <option key={ses.id} value={String(ses.id)}>
+                  {ses.name} {ses.status === 'active' ? '(Active)' : ''}
                 </option>
               ))}
             </select>
+
+            <div className="relative">
+              <select
+                value={classFilter}
+                disabled={loadingFilterClasses}
+                onChange={(e) => {
+                  setClassFilter(e.target.value);
+                  setSectionFilter('all');
+                }}
+                className="px-3 py-2 text-xs border border-slate-300 rounded-md bg-white text-slate-700 disabled:bg-slate-100"
+              >
+                <option value="all">
+                  {loadingFilterClasses
+                    ? 'Loading classes...'
+                    : filterClasses.length === 0
+                      ? 'No classes found'
+                      : 'All Classes'}
+                </option>
+                {filterClasses.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <select
+              value={sectionFilter}
+              disabled={classFilter === 'all' || loadingFilterSections}
+              onChange={(e) => setSectionFilter(e.target.value)}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-md bg-white text-slate-700 disabled:bg-slate-100 disabled:text-slate-400"
+            >
+              <option value="all">
+                {classFilter === 'all'
+                  ? 'Select Class First'
+                  : loadingFilterSections
+                    ? 'Loading sections...'
+                    : filterSections.length === 0
+                      ? 'No sections in class'
+                      : 'All Sections'}
+              </option>
+              {filterSections.map((sec) => (
+                <option key={sec.id} value={String(sec.id)}>
+                  {sec.name}
+                </option>
+              ))}
+            </select>
+
             <select
               value={admissionStatusFilter}
               onChange={(e) => setAdmissionStatusFilter(e.target.value)}
-              className="px-3 py-2 text-xs border border-slate-300 rounded-md bg-white text-slate-700"
+              className="px-3 py-2 text-xs border border-slate-300 rounded-md bg-white text-slate-700 capitalize"
             >
               <option value="all">All Admission Status</option>
-              <option value="approved">Approved</option>
-              <option value="pending">Pending</option>
-              <option value="rejected">Rejected</option>
+              {admissionStatusOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
+
             <button
               type="button"
               onClick={() => setShowAdvancedFilters(!showAdvancedFilters)}
@@ -572,8 +1067,9 @@ export function StudentManagementModule() {
               }`}
             >
               <Filter className="w-3.5 h-3.5" />
-              <span>Advanced Filters</span>
+              <span>Date &amp; More Filters</span>
             </button>
+
             <button
               type="button"
               onClick={() => setShowColumnConfig(!showColumnConfig)}
@@ -581,53 +1077,72 @@ export function StudentManagementModule() {
             >
               Columns
             </button>
+
+            {(searchQuery ||
+              sessionFilter !== 'all' ||
+              classFilter !== 'all' ||
+              sectionFilter !== 'all' ||
+              statusFilter !== 'all' ||
+              admissionStatusFilter !== 'all' ||
+              genderFilter !== 'all' ||
+              dateFrom ||
+              dateTo ||
+              kpiFilterActive) && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset</span>
+              </button>
+            )}
           </div>
         </div>
 
+        {/* Date & Advanced Filters Row */}
         {showAdvancedFilters && (
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100 text-xs">
             <div>
-              <label className="block text-slate-500 mb-1">Section</label>
-              <select
-                value={sectionFilter}
-                onChange={(e) => setSectionFilter(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white text-slate-700"
-              >
-                <option value="all">All Sections</option>
-                {sections
-                  .filter((sec) => classFilter === 'all' || String(sec.class_id) === classFilter)
-                  .map((sec) => (
-                    <option key={sec.id} value={String(sec.id)}>
-                      {sec.name}
-                    </option>
-                  ))}
-              </select>
+              <label className="flex items-center gap-1 text-slate-500 mb-1">
+                <Calendar className="w-3 h-3" />
+                <span>Admission Date From</span>
+              </label>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded bg-white text-slate-700"
+              />
             </div>
             <div>
-              <label className="block text-slate-500 mb-1">Academic Session</label>
-              <select
-                value={sessionFilter}
-                onChange={(e) => setSessionFilter(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white text-slate-700"
-              >
-                <option value="all">All Sessions</option>
-                {sessions.map((ses) => (
-                  <option key={ses.id} value={String(ses.id)}>
-                    {ses.name}
-                  </option>
-                ))}
-              </select>
+              <label className="flex items-center gap-1 text-slate-500 mb-1">
+                <Calendar className="w-3 h-3" />
+                <span>Admission Date To</span>
+              </label>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded bg-white text-slate-700"
+              />
             </div>
             <div>
-              <label className="block text-slate-500 mb-1">Account Status</label>
+              <label className="block text-slate-500 mb-1">Student Status</label>
               <select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setKpiFilterActive(null);
+                }}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white text-slate-700"
               >
                 <option value="all">All Statuses</option>
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
+                {studentStatusOptions.map((st) => (
+                  <option key={st.value} value={st.value}>
+                    {st.label}
+                  </option>
+                ))}
                 <option value="archived">Archived</option>
               </select>
             </div>
@@ -635,12 +1150,18 @@ export function StudentManagementModule() {
               <label className="block text-slate-500 mb-1">Gender</label>
               <select
                 value={genderFilter}
-                onChange={(e) => setGenderFilter(e.target.value)}
+                onChange={(e) => {
+                  setGenderFilter(e.target.value);
+                  setKpiFilterActive(null);
+                }}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white text-slate-700"
               >
                 <option value="all">All Genders</option>
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
+                {genderOptions.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -664,7 +1185,7 @@ export function StudentManagementModule() {
         )}
       </div>
 
-      {/* Student List Table */}
+      {/* Student Management Data Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
@@ -673,22 +1194,25 @@ export function StudentManagementModule() {
                 <th className="px-3 py-2.5 w-10 text-center">
                   <input
                     type="checkbox"
-                    checked={selectedStudentIds.length === filteredStudents.length && filteredStudents.length > 0}
+                    checked={selectedStudentIds.length === displayedStudents.length && displayedStudents.length > 0}
                     onChange={(e) => {
-                      if (e.target.checked) setSelectedStudentIds(filteredStudents.map((s) => s.id));
+                      if (e.target.checked) setSelectedStudentIds(displayedStudents.map((s) => s.id));
                       else setSelectedStudentIds([]);
                     }}
                     className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                   />
                 </th>
-                {visibleColumns.studentCode && <th className="px-3 py-2.5 font-semibold">Student ID</th>}
-                {visibleColumns.admissionNumber && <th className="px-3 py-2.5 font-semibold">Admission No</th>}
                 {visibleColumns.photo && <th className="px-3 py-2.5 font-semibold">Photo</th>}
+                {visibleColumns.studentCode && <th className="px-3 py-2.5 font-semibold">Student ID</th>}
+                {visibleColumns.admissionNumber && <th className="px-3 py-2.5 font-semibold">Admission Number</th>}
                 {visibleColumns.name && <th className="px-3 py-2.5 font-semibold">Student Name</th>}
-                {visibleColumns.fatherName && <th className="px-3 py-2.5 font-semibold">Father / Guardian</th>}
-                {visibleColumns.mobile && <th className="px-3 py-2.5 font-semibold">Mobile No</th>}
-                {visibleColumns.classSection && <th className="px-3 py-2.5 font-semibold">Class / Section / Roll</th>}
-                {visibleColumns.session && <th className="px-3 py-2.5 font-semibold">Session</th>}
+                {visibleColumns.className && <th className="px-3 py-2.5 font-semibold">Class</th>}
+                {visibleColumns.sectionName && <th className="px-3 py-2.5 font-semibold">Section</th>}
+                {visibleColumns.rollNumber && <th className="px-3 py-2.5 font-semibold">Roll Number</th>}
+                {visibleColumns.gender && <th className="px-3 py-2.5 font-semibold">Gender</th>}
+                {visibleColumns.guardianName && <th className="px-3 py-2.5 font-semibold">Guardian Name</th>}
+                {visibleColumns.guardianPhone && <th className="px-3 py-2.5 font-semibold">Guardian Phone</th>}
+                {visibleColumns.session && <th className="px-3 py-2.5 font-semibold">Academic Year</th>}
                 {visibleColumns.admissionDate && <th className="px-3 py-2.5 font-semibold">Admission Date</th>}
                 {visibleColumns.status && <th className="px-3 py-2.5 font-semibold">Status</th>}
                 {visibleColumns.admissionStatus && <th className="px-3 py-2.5 font-semibold">Admission</th>}
@@ -699,20 +1223,22 @@ export function StudentManagementModule() {
               {loading ? (
                 Array.from({ length: 5 }).map((_, idx) => (
                   <tr key={idx} className="h-12">
-                    <td colSpan={12} className="px-3 py-2">
+                    <td colSpan={visibleColCount} className="px-3 py-2">
                       <div className="h-4 bg-slate-100 rounded animate-pulse w-3/4" />
                     </td>
                   </tr>
                 ))
-              ) : filteredStudents.length === 0 ? (
+              ) : displayedStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="px-4 py-12 text-center text-slate-500">
+                  <td colSpan={visibleColCount} className="px-4 py-12 text-center text-slate-500">
                     <p className="text-sm font-medium text-slate-900">No students found</p>
-                    <p className="text-xs text-slate-500 mt-1">Try adjusting your filters or add a new student admission.</p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Try adjusting your filters or click &ldquo;Add New Student&rdquo; to admit a student.
+                    </p>
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map((st) => (
+                displayedStudents.map((st) => (
                   <tr key={st.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="px-3 py-3 text-center">
                       <input
@@ -725,12 +1251,6 @@ export function StudentManagementModule() {
                         className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                       />
                     </td>
-                    {visibleColumns.studentCode && (
-                      <td className="px-3 py-3 font-mono tabular-nums text-slate-900 font-medium">{st.student_code || '—'}</td>
-                    )}
-                    {visibleColumns.admissionNumber && (
-                      <td className="px-3 py-3 font-mono tabular-nums text-slate-600">{st.admission_number || '—'}</td>
-                    )}
                     {visibleColumns.photo && (
                       <td className="px-3 py-3">
                         {st.photo_url ? (
@@ -747,45 +1267,73 @@ export function StudentManagementModule() {
                         )}
                       </td>
                     )}
+                    {visibleColumns.studentCode && (
+                      <td className="px-3 py-3 font-mono tabular-nums text-slate-900 font-medium whitespace-nowrap">
+                        {st.student_code || '—'}
+                      </td>
+                    )}
+                    {visibleColumns.admissionNumber && (
+                      <td className="px-3 py-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {st.admission_number || '—'}
+                      </td>
+                    )}
                     {visibleColumns.name && (
-                      <td className="px-3 py-3 font-medium text-slate-900">
-                        {st.full_name}
-                        {st.is_archived ? <span className="ml-1.5 px-1.5 py-0.5 text-[10px] bg-slate-100 text-slate-600 rounded">Archived</span> : null}
+                      <td className="px-3 py-3">
+                        <div className="font-medium text-slate-900">
+                          {st.full_name}
+                          {st.is_archived ? (
+                            <span className="ml-1.5 px-1.5 py-0.5 text-[10px] bg-slate-100 text-slate-600 rounded">Archived</span>
+                          ) : null}
+                        </div>
+                        {st.full_name_en && st.full_name_en !== st.full_name && (
+                          <p className="text-[11px] text-slate-500">{st.full_name_en}</p>
+                        )}
                       </td>
                     )}
-                    {visibleColumns.fatherName && (
-                      <td className="px-3 py-3 text-slate-700">{st.father_name || st.guardian_name || '—'}</td>
+                    {visibleColumns.className && (
+                      <td className="px-3 py-3 text-slate-800 whitespace-nowrap">{st.class_name || 'Unassigned'}</td>
                     )}
-                    {visibleColumns.mobile && (
-                      <td className="px-3 py-3 font-mono tabular-nums text-slate-700">{st.guardian_phone || st.mobile || '—'}</td>
+                    {visibleColumns.sectionName && (
+                      <td className="px-3 py-3 text-slate-700 whitespace-nowrap">{st.section_name || '—'}</td>
                     )}
-                    {visibleColumns.classSection && (
-                      <td className="px-3 py-3 text-slate-800">
-                        {st.class_name || 'Unassigned'}
-                        {st.section_name ? ` (${st.section_name})` : ''}
-                        {st.roll_number ? ` · Roll ${st.roll_number}` : ''}
+                    {visibleColumns.rollNumber && (
+                      <td className="px-3 py-3 font-mono tabular-nums text-slate-800">{st.roll_number || '—'}</td>
+                    )}
+                    {visibleColumns.gender && (
+                      <td className="px-3 py-3 text-slate-700">{st.gender || '—'}</td>
+                    )}
+                    {visibleColumns.guardianName && (
+                      <td className="px-3 py-3 text-slate-700">{st.guardian_name || st.father_name || '—'}</td>
+                    )}
+                    {visibleColumns.guardianPhone && (
+                      <td className="px-3 py-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        {st.guardian_phone || st.father_mobile || st.mobile || '—'}
                       </td>
                     )}
-                    {visibleColumns.session && <td className="px-3 py-3 text-slate-700">{st.session_name || 'Current'}</td>}
+                    {visibleColumns.session && (
+                      <td className="px-3 py-3 text-slate-700 whitespace-nowrap">{st.session_name || 'Current'}</td>
+                    )}
                     {visibleColumns.admissionDate && (
-                      <td className="px-3 py-3 font-mono tabular-nums text-slate-600">
+                      <td className="px-3 py-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                         {st.admission_date || st.created_at?.slice(0, 10) || '—'}
                       </td>
                     )}
                     {visibleColumns.status && (
                       <td className="px-3 py-3">
-                        <StatusText status={st.status} />
+                        <StatusText status={st.academic_status && st.academic_status !== 'active' ? st.academic_status : st.status} />
                       </td>
                     )}
                     {visibleColumns.admissionStatus && (
                       <td className="px-3 py-3">
-                        <span className={`inline-flex px-2 py-0.5 rounded text-[11px] font-medium uppercase tracking-wide ${
-                          (st.admission_status || 'approved').toLowerCase() === 'approved'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : (st.admission_status || '').toLowerCase() === 'pending'
-                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                              : 'bg-red-50 text-red-700 border border-red-200'
-                        }`}>
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded text-[11px] font-medium uppercase tracking-wide ${
+                            (st.admission_status || 'approved').toLowerCase() === 'approved'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : (st.admission_status || '').toLowerCase() === 'pending'
+                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                : 'bg-red-50 text-red-700 border border-red-200'
+                          }`}
+                        >
                           {st.admission_status || 'approved'}
                         </span>
                       </td>
@@ -802,39 +1350,7 @@ export function StudentManagementModule() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingStudent(st);
-                            setStudentForm({
-                              fullName: st.full_name || '',
-                              email: st.email || '',
-                              password: '',
-                              mobile: st.mobile || '',
-                              classId: st.class_id ? String(st.class_id) : '',
-                              sectionId: st.section_id ? String(st.section_id) : '',
-                              sessionId: st.session_id ? String(st.session_id) : '',
-                              studentCode: st.student_code || '',
-                              admissionNumber: st.admission_number || '',
-                              rollNumber: st.roll_number || '',
-                              dateOfBirth: st.date_of_birth || '',
-                              gender: st.gender || 'Male',
-                              bloodGroup: st.blood_group || '',
-                              birthRegNo: st.birth_reg_no || '',
-                              fatherName: st.father_name || '',
-                              fatherMobile: st.father_mobile || '',
-                              motherName: st.mother_name || '',
-                              motherMobile: st.mother_mobile || '',
-                              guardianPhone: st.guardian_phone || '',
-                              guardianEmail: st.guardian_email || '',
-                              guardianRelation: st.guardian_relation || 'Father',
-                              presentAddress: st.present_address || '',
-                              permanentAddress: st.permanent_address || '',
-                              admissionDate: st.admission_date || st.created_at?.slice(0, 10) || '',
-                              admissionStatus: st.admission_status || 'approved',
-                              photoUrl: st.photo_url || '',
-                              documentsJson: st.documents_json || '[]',
-                            });
-                            setStudentModalOpen(true);
-                          }}
+                          onClick={() => openEditStudentModal(st)}
                           className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded"
                           title="Edit Information"
                         >
@@ -890,259 +1406,698 @@ export function StudentManagementModule() {
         </div>
       </div>
 
-      {/* Add / Edit Student Modal */}
+      {/* Add / Edit Student Admission Modal */}
       <Modal
         open={studentModalOpen}
         onClose={() => setStudentModalOpen(false)}
-        title={editingStudent ? `Edit Student: ${editingStudent.full_name}` : 'Admit New Student'}
+        title={editingStudent ? `Edit Student: ${editingStudent.full_name}` : 'New Student Admission Form'}
         maxWidth="xl"
       >
-        <form onSubmit={handleSaveStudent} className="space-y-4">
-          <div className="grid sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
-              <input
-                type="text"
-                required
-                value={studentForm.fullName}
-                onChange={(e) => setStudentForm({ ...studentForm, fullName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+        <form onSubmit={handleSaveStudent} className="space-y-5 max-h-[75vh] overflow-y-auto pr-1">
+          {formDropdownError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 rounded-md px-3 py-2 text-xs">
+              {formDropdownError}
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Email Address *</label>
-              <input
-                type="email"
-                required
-                value={studentForm.email}
-                onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+          )}
+
+          {/* 1. Student Personal Information */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700">1. Student Personal Information</h3>
+              <button
+                type="button"
+                onClick={handleGenerateNextCodes}
+                disabled={generatingCodes}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 disabled:opacity-60"
+              >
+                {generatingCodes ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                <span>Auto Generate ID &amp; Admission No</span>
+              </button>
             </div>
-            {!editingStudent && (
+
+            <div className="grid sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Password *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Student ID</label>
                 <input
-                  type="password"
+                  type="text"
+                  value={studentForm.studentCode}
+                  onChange={(e) => setStudentForm({ ...studentForm, studentCode: e.target.value })}
+                  placeholder="Auto-generated if empty"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Admission Number</label>
+                <input
+                  type="text"
+                  value={studentForm.admissionNumber}
+                  onChange={(e) => setStudentForm({ ...studentForm, admissionNumber: e.target.value })}
+                  placeholder="Auto-generated if empty"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Student Name *</label>
+                <input
+                  type="text"
                   required
-                  minLength={8}
-                  value={studentForm.password}
-                  onChange={(e) => setStudentForm({ ...studentForm, password: e.target.value })}
-                  placeholder="Min 8 chars"
+                  value={studentForm.fullName}
+                  onChange={(e) => setStudentForm({ ...studentForm, fullName: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                 />
               </div>
-            )}
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number</label>
-              <input
-                type="text"
-                value={studentForm.mobile}
-                onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
-                placeholder="+8801XXXXXXXXX"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Student Name (English)</label>
+                <input
+                  type="text"
+                  value={studentForm.fullNameEn}
+                  onChange={(e) => setStudentForm({ ...studentForm, fullNameEn: e.target.value })}
+                  placeholder="English full name"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Email Address *</label>
+                <input
+                  type="email"
+                  required
+                  value={studentForm.email}
+                  onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              {!editingStudent ? (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Account Password *</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={studentForm.password}
+                    onChange={(e) => setStudentForm({ ...studentForm, password: e.target.value })}
+                    placeholder="Min 8 characters"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Student Mobile</label>
+                  <input
+                    type="text"
+                    value={studentForm.mobile}
+                    onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
+                    placeholder="+8801XXXXXXXXX"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="grid sm:grid-cols-4 gap-3">
+              {!editingStudent && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Student Mobile</label>
+                  <input
+                    type="text"
+                    value={studentForm.mobile}
+                    onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
+                    placeholder="+8801XXXXXXXXX"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Date of Birth</label>
+                <input
+                  type="date"
+                  value={studentForm.dateOfBirth}
+                  onChange={(e) => setStudentForm({ ...studentForm, dateOfBirth: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Gender</label>
+                <select
+                  value={studentForm.gender}
+                  onChange={(e) => setStudentForm({ ...studentForm, gender: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="">{genderOptions.length === 0 ? 'Loading...' : 'Select Gender'}</option>
+                  {genderOptions.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Blood Group</label>
+                <select
+                  value={studentForm.bloodGroup}
+                  onChange={(e) => setStudentForm({ ...studentForm, bloodGroup: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="">Select Blood Group</option>
+                  {bloodGroupOptions.map((bg) => (
+                    <option key={bg} value={bg}>
+                      {bg}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Religion (Optional)</label>
+                <input
+                  type="text"
+                  value={studentForm.religion}
+                  onChange={(e) => setStudentForm({ ...studentForm, religion: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nationality</label>
+                <input
+                  type="text"
+                  value={studentForm.nationality}
+                  onChange={(e) => setStudentForm({ ...studentForm, nationality: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Birth Registration Number</label>
+                <input
+                  type="text"
+                  value={studentForm.birthRegNo}
+                  onChange={(e) => setStudentForm({ ...studentForm, birthRegNo: e.target.value })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Previous Institution</label>
+                <input
+                  type="text"
+                  value={studentForm.previousInstitution}
+                  onChange={(e) => setStudentForm({ ...studentForm, previousInstitution: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+              {studentForm.photoUrl ? (
+                <img
+                  src={studentForm.photoUrl}
+                  alt="Student preview"
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-14 rounded-full object-cover border border-slate-300 bg-white shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-full bg-slate-200 text-slate-600 font-semibold text-xs flex items-center justify-center shrink-0">
+                  Photo
+                </div>
+              )}
+              <div className="flex-1 grid sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Student Photo Upload (max 500KB)</label>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handlePhotoUpload}
+                    className="block w-full text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border file:border-slate-300 file:bg-white file:text-xs file:font-medium hover:file:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Or Photo URL</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={studentForm.photoUrl}
+                      onChange={(e) => setStudentForm({ ...studentForm, photoUrl: e.target.value })}
+                      placeholder="https://..."
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                    />
+                    {studentForm.photoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentForm({ ...studentForm, photoUrl: '' })}
+                        className="px-2 py-1 text-xs text-slate-600 border border-slate-300 rounded bg-white hover:bg-slate-100"
+                        title="Clear photo"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Class *</label>
-              <select
-                required
-                value={studentForm.classId}
-                onChange={(e) => setStudentForm({ ...studentForm, classId: e.target.value, sectionId: '' })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">Select Class</option>
-                {classes.map((c) => (
-                  <option key={c.id} value={String(c.id)}>
-                    {c.name}
+          {/* 2. Academic Information (Cascading Dropdowns) */}
+          <div className="space-y-3 pt-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 border-b border-slate-200 pb-1.5">
+              2. Academic Information (Cascading Selection)
+            </h3>
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Academic Year *</label>
+                <select
+                  required
+                  value={studentForm.sessionId}
+                  onChange={(e) =>
+                    setStudentForm({
+                      ...studentForm,
+                      sessionId: e.target.value,
+                      classId: '',
+                      sectionId: '',
+                      groupName: '',
+                    })
+                  }
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="">
+                    {sessions.length === 0 ? 'No academic years configured' : 'Select Academic Year'}
                   </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Section</label>
-              <select
-                value={studentForm.sectionId}
-                onChange={(e) => setStudentForm({ ...studentForm, sectionId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">None</option>
-                {sections
-                  .filter((sec) => String(sec.class_id) === studentForm.classId)
-                  .map((sec) => (
+                  {sessions.map((ses) => (
+                    <option key={ses.id} value={String(ses.id)}>
+                      {ses.name} {ses.status === 'active' ? '(Active)' : ''}
+                    </option>
+                  ))}
+                </select>
+                {sessions.length === 0 && (
+                  <p className="text-[11px] text-amber-700 mt-1">Create an academic session under Academic Sessions first.</p>
+                )}
+              </div>
+
+              <div>
+                <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                  <span>Class *</span>
+                  {loadingFormClasses && <Loader2 className="w-3 h-3 animate-spin text-blue-600" />}
+                </label>
+                <select
+                  required
+                  disabled={!studentForm.sessionId || loadingFormClasses}
+                  value={studentForm.classId}
+                  onChange={(e) =>
+                    setStudentForm({
+                      ...studentForm,
+                      classId: e.target.value,
+                      sectionId: '',
+                      groupName: '',
+                    })
+                  }
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <option value="">
+                    {!studentForm.sessionId
+                      ? 'Select Academic Year first'
+                      : loadingFormClasses
+                        ? 'Loading active classes...'
+                        : formClasses.length === 0
+                          ? 'No active classes available'
+                          : 'Select Class'}
+                  </option>
+                  {formClasses.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                {studentForm.sessionId && !loadingFormClasses && formClasses.length === 0 && (
+                  <p className="text-[11px] text-amber-700 mt-1">No active classes found. Add classes under Class Management.</p>
+                )}
+              </div>
+
+              <div>
+                <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                  <span>Section</span>
+                  {loadingFormSections && <Loader2 className="w-3 h-3 animate-spin text-blue-600" />}
+                </label>
+                <select
+                  disabled={!studentForm.classId || loadingFormSections}
+                  value={studentForm.sectionId}
+                  onChange={(e) => setStudentForm({ ...studentForm, sectionId: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <option value="">
+                    {!studentForm.classId
+                      ? 'Select Class first'
+                      : loadingFormSections
+                        ? 'Loading sections...'
+                        : formSections.length === 0
+                          ? 'No sections configured for class'
+                          : 'Select Section'}
+                  </option>
+                  {formSections.map((sec) => (
                     <option key={sec.id} value={String(sec.id)}>
                       {sec.name}
                     </option>
                   ))}
-              </select>
+                </select>
+                {studentForm.classId && !loadingFormSections && formSections.length === 0 && (
+                  <p className="text-[11px] text-slate-500 mt-1">Optional — no sections created for this class yet.</p>
+                )}
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
-              <select
-                value={studentForm.sessionId}
-                onChange={(e) => setStudentForm({ ...studentForm, sessionId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">Active Session</option>
-                {sessions.map((ses) => (
-                  <option key={ses.id} value={String(ses.id)}>
-                    {ses.name}
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Group (If applicable)</label>
+                <select
+                  disabled={!studentForm.classId || (formSections.length > 0 && !studentForm.sectionId && !studentForm.groupName)}
+                  value={studentForm.groupName}
+                  onChange={(e) => setStudentForm({ ...studentForm, groupName: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <option value="">
+                    {!studentForm.classId
+                      ? 'Select Class first'
+                      : formSections.length > 0 && !studentForm.sectionId && !studentForm.groupName
+                        ? 'Select Section first'
+                        : !enableGroups && availableGroups.length === 0
+                          ? 'Groups not configured'
+                          : 'None / Select Group'}
                   </option>
-                ))}
-              </select>
+                  {availableGroups.map((grp) => (
+                    <option key={grp} value={grp}>
+                      {grp}
+                    </option>
+                  ))}
+                </select>
+                {availableGroups.length === 0 && (
+                  <p className="text-[11px] text-slate-500 mt-1">Configure groups in Student Settings (gear icon) if needed.</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Shift (If applicable)</label>
+                <select
+                  disabled={!studentForm.sessionId}
+                  value={studentForm.shiftName}
+                  onChange={(e) => setStudentForm({ ...studentForm, shiftName: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <option value="">
+                    {!enableShifts && availableShifts.length === 0 ? 'Shifts not configured' : 'None / Select Shift'}
+                  </option>
+                  {availableShifts.map((sh) => (
+                    <option key={sh} value={sh}>
+                      {sh}
+                    </option>
+                  ))}
+                </select>
+                {availableShifts.length === 0 && (
+                  <p className="text-[11px] text-slate-500 mt-1">Configure shifts in Student Settings (gear icon) if needed.</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Roll Number</label>
+                <input
+                  type="text"
+                  value={studentForm.rollNumber}
+                  onChange={(e) => setStudentForm({ ...studentForm, rollNumber: e.target.value })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
             </div>
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Admission Date</label>
+                <input
+                  type="date"
+                  value={studentForm.admissionDate}
+                  onChange={(e) => setStudentForm({ ...studentForm, admissionDate: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Academic Status</label>
+                <select
+                  value={studentForm.academicStatus}
+                  onChange={(e) => setStudentForm({ ...studentForm, academicStatus: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  {studentStatusOptions.map((st) => (
+                    <option key={st.value} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Admission Status</label>
+                <select
+                  value={studentForm.admissionStatus}
+                  onChange={(e) => setStudentForm({ ...studentForm, admissionStatus: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  {admissionStatusOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Guardian Information */}
+          <div className="space-y-3 pt-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 border-b border-slate-200 pb-1.5">
+              3. Guardian Information
+            </h3>
+            <div className="grid sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Father&apos;s Name</label>
+                <input
+                  type="text"
+                  value={studentForm.fatherName}
+                  onChange={(e) => setStudentForm({ ...studentForm, fatherName: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Father&apos;s Mobile Number</label>
+                <input
+                  type="text"
+                  value={studentForm.fatherMobile}
+                  onChange={(e) => setStudentForm({ ...studentForm, fatherMobile: e.target.value })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mother&apos;s Name</label>
+                <input
+                  type="text"
+                  value={studentForm.motherName}
+                  onChange={(e) => setStudentForm({ ...studentForm, motherName: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mother&apos;s Mobile Number</label>
+                <input
+                  type="text"
+                  value={studentForm.motherMobile}
+                  onChange={(e) => setStudentForm({ ...studentForm, motherMobile: e.target.value })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Guardian Name</label>
+                <input
+                  type="text"
+                  value={studentForm.guardianName}
+                  onChange={(e) => setStudentForm({ ...studentForm, guardianName: e.target.value })}
+                  placeholder="Defaults to Father Name"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Guardian Relationship</label>
+                <input
+                  type="text"
+                  value={studentForm.guardianRelation}
+                  onChange={(e) => setStudentForm({ ...studentForm, guardianRelation: e.target.value })}
+                  placeholder="Father / Mother / Uncle"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Guardian Mobile Number</label>
+                <input
+                  type="text"
+                  value={studentForm.guardianPhone}
+                  onChange={(e) => setStudentForm({ ...studentForm, guardianPhone: e.target.value })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Guardian Email</label>
+                <input
+                  type="email"
+                  value={studentForm.guardianEmail}
+                  onChange={(e) => setStudentForm({ ...studentForm, guardianEmail: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Permanent Student ID</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Guardian Address</label>
               <input
                 type="text"
-                value={studentForm.studentCode}
-                onChange={(e) => setStudentForm({ ...studentForm, studentCode: e.target.value })}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                value={studentForm.guardianAddress}
+                onChange={(e) => setStudentForm({ ...studentForm, guardianAddress: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
               />
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Admission Number</label>
-              <input
-                type="text"
-                value={studentForm.admissionNumber}
-                onChange={(e) => setStudentForm({ ...studentForm, admissionNumber: e.target.value })}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
-              />
+          {/* 4. Address Information */}
+          <div className="space-y-3 pt-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 border-b border-slate-200 pb-1.5">
+              4. Address Information
+            </h3>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Present Address</label>
+                <input
+                  type="text"
+                  value={studentForm.presentAddress}
+                  onChange={(e) => setStudentForm({ ...studentForm, presentAddress: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Permanent Address</label>
+                <input
+                  type="text"
+                  value={studentForm.permanentAddress}
+                  onChange={(e) => setStudentForm({ ...studentForm, permanentAddress: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Roll Number</label>
-              <input
-                type="text"
-                value={studentForm.rollNumber}
-                onChange={(e) => setStudentForm({ ...studentForm, rollNumber: e.target.value })}
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Admission Date</label>
-              <input
-                type="date"
-                value={studentForm.admissionDate}
-                onChange={(e) => setStudentForm({ ...studentForm, admissionDate: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Admission Status</label>
-              <select
-                value={studentForm.admissionStatus}
-                onChange={(e) => setStudentForm({ ...studentForm, admissionStatus: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white capitalize"
-              >
-                <option value="approved">Approved</option>
-                <option value="pending">Pending</option>
-                <option value="rejected">Rejected</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="grid sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Date of Birth</label>
-              <input
-                type="date"
-                value={studentForm.dateOfBirth}
-                onChange={(e) => setStudentForm({ ...studentForm, dateOfBirth: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Gender</label>
-              <select
-                value={studentForm.gender}
-                onChange={(e) => setStudentForm({ ...studentForm, gender: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
-                <option value="Other">Other</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Blood Group</label>
-              <input
-                type="text"
-                value={studentForm.bloodGroup}
-                onChange={(e) => setStudentForm({ ...studentForm, bloodGroup: e.target.value })}
-                placeholder="A+ / O+"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Birth Reg No</label>
-              <input
-                type="text"
-                value={studentForm.birthRegNo}
-                onChange={(e) => setStudentForm({ ...studentForm, birthRegNo: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">District</label>
+                <input
+                  type="text"
+                  value={studentForm.district}
+                  onChange={(e) => setStudentForm({ ...studentForm, district: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Upazila</label>
+                <input
+                  type="text"
+                  value={studentForm.upazila}
+                  onChange={(e) => setStudentForm({ ...studentForm, upazila: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Village / Area</label>
+                <input
+                  type="text"
+                  value={studentForm.villageArea}
+                  onChange={(e) => setStudentForm({ ...studentForm, villageArea: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Father Name</label>
-              <input
-                type="text"
-                value={studentForm.fatherName}
-                onChange={(e) => setStudentForm({ ...studentForm, fatherName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+          {/* 5. Additional Information */}
+          <div className="space-y-3 pt-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 border-b border-slate-200 pb-1.5">
+              5. Additional Information
+            </h3>
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Emergency Contact</label>
+                <input
+                  type="text"
+                  value={studentForm.emergencyContact}
+                  onChange={(e) => setStudentForm({ ...studentForm, emergencyContact: e.target.value })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Student Notes</label>
+                <input
+                  type="text"
+                  value={studentForm.notes}
+                  onChange={(e) => setStudentForm({ ...studentForm, notes: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Remarks</label>
+                <input
+                  type="text"
+                  value={studentForm.remarks}
+                  onChange={(e) => setStudentForm({ ...studentForm, remarks: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Mother Name</label>
-              <input
-                type="text"
-                value={studentForm.motherName}
-                onChange={(e) => setStudentForm({ ...studentForm, motherName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Guardian Phone</label>
-              <input
-                type="text"
-                value={studentForm.guardianPhone}
-                onChange={(e) => setStudentForm({ ...studentForm, guardianPhone: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
-              />
+
+            <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2">
+              <label className="block text-xs font-medium text-slate-700">Admission Documents (max 400KB each)</label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={docNameInput}
+                  onChange={(e) => setDocNameInput(e.target.value)}
+                  placeholder="Document title (e.g. Birth Certificate, TC)"
+                  className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                />
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  onChange={handleDocumentUpload}
+                  className="text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border file:border-slate-300 file:bg-white file:text-xs file:font-medium hover:file:bg-slate-100"
+                />
+              </div>
+              {attachedDocuments.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {attachedDocuments.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white border border-slate-200 rounded text-xs text-slate-700"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-600" />
+                      <span>{doc.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveDocument(doc.id)}
+                        className="text-slate-400 hover:text-red-600"
+                        title="Remove document"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Present Address</label>
-              <input
-                type="text"
-                value={studentForm.presentAddress}
-                onChange={(e) => setStudentForm({ ...studentForm, presentAddress: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Photo URL (or Base64)</label>
-              <input
-                type="text"
-                value={studentForm.photoUrl}
-                onChange={(e) => setStudentForm({ ...studentForm, photoUrl: e.target.value })}
-                placeholder="https://... or data:image/png;base64,..."
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 sticky bottom-0 bg-white">
             <button
               type="button"
               onClick={() => setStudentModalOpen(false)}
@@ -1161,166 +2116,18 @@ export function StudentManagementModule() {
         </form>
       </Modal>
 
-      {/* Student 360° Profile Modal */}
-      <Modal
-        open={Boolean(student360)}
+      {/* Student 360° Full Profile, Print & PDF Download Modal */}
+      <StudentProfileModal
+        profile={student360}
         onClose={() => setStudent360(null)}
-        title={`Student 360° Profile: ${String(student360?.student?.full_name || '')}`}
-        description={`ID: ${String(student360?.student?.student_code || '')} · Admission No: ${String(student360?.student?.admission_number || '')}`}
-        maxWidth="xl"
-      >
-        {student360 && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap gap-1 p-1 bg-slate-100 rounded-md">
-              {(['overview', 'academic', 'family', 'results', 'fees', 'audit'] as const).map((tabKey) => (
-                <button
-                  key={tabKey}
-                  type="button"
-                  onClick={() => setStudent360Tab(tabKey)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded capitalize ${
-                    student360Tab === tabKey ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tabKey === 'fees' ? 'Fees & Payments' : tabKey === 'audit' ? 'Audit Trail' : tabKey}
-                </button>
-              ))}
-            </div>
-
-            {student360Tab === 'overview' && (
-              <div className="grid sm:grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded-md p-4 text-xs">
-                <div>
-                  <p className="text-slate-500">Current Class / Roll</p>
-                  <p className="font-semibold text-slate-900 mt-0.5">
-                    {String(student360.student.class_name || 'Unassigned')} · Roll {String(student360.student.roll_number || '—')}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-500">Date of Birth / Gender</p>
-                  <p className="font-medium text-slate-900 mt-0.5">
-                    {String(student360.student.date_of_birth || '—')} · {String(student360.student.gender || '—')}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-500">Admission Status</p>
-                  <div className="mt-0.5">
-                    <StatusText status={String(student360.student.admission_status || 'approved')} />
-                  </div>
-                </div>
-                <div className="sm:col-span-3">
-                  <p className="text-slate-500">Present Address</p>
-                  <p className="font-medium text-slate-900 mt-0.5">{String(student360.student.present_address || '—')}</p>
-                </div>
-              </div>
-            )}
-
-            {student360Tab === 'academic' && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 text-xs">
-                {student360.enrollments.length === 0 ? (
-                  <p className="p-4 text-slate-500">No session enrollment history recorded yet.</p>
-                ) : (
-                  student360.enrollments.map((en, i) => (
-                    <div key={i} className="px-4 py-2.5 flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-slate-900">
-                          Session {String(en.session_name)} — {String(en.class_name)}
-                        </p>
-                        <p className="text-slate-500">Roll: {String(en.roll_number || '—')}</p>
-                      </div>
-                      <StatusText status={String(en.status)} />
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {student360Tab === 'family' && (
-              <div className="space-y-3 text-xs">
-                <div className="grid sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-md p-4">
-                  <div>
-                    <p className="text-slate-500">Father Name</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{String(student360.student.father_name || '—')}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Mother Name</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{String(student360.student.mother_name || '—')}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Guardian Contact</p>
-                    <p className="font-mono text-slate-900 mt-0.5">{String(student360.student.guardian_phone || '—')}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Email Address</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{String(student360.student.email || '—')}</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {student360Tab === 'results' && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 text-xs">
-                {student360.results.length === 0 ? (
-                  <p className="p-4 text-slate-500">No examination results generated yet.</p>
-                ) : (
-                  student360.results.map((res, i) => (
-                    <div key={i} className="px-4 py-2.5 flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-slate-900">
-                          {String(res.examination_name)} ({String(res.session_name)})
-                        </p>
-                        <p className="text-slate-500 tabular-nums">
-                          Score: {String(res.total_obtained)}/{String(res.total_full)} ({String(res.percentage)}%) · GPA {String(res.gpa)} ({String(res.grade)})
-                        </p>
-                      </div>
-                      <StatusText status={String(res.pass_fail)} />
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {student360Tab === 'fees' && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 text-xs">
-                {student360.dues.length === 0 ? (
-                  <p className="p-4 text-slate-500">No fee dues recorded.</p>
-                ) : (
-                  student360.dues.map((d, i) => (
-                    <div key={i} className="px-4 py-2.5 flex items-center justify-between">
-                      <div>
-                        <p className="font-medium text-slate-900">
-                          {String(d.fee_name)} ({String(d.billing_period)})
-                        </p>
-                        <p className="text-slate-500 tabular-nums">
-                          Amount: ৳{Number(d.amount).toLocaleString()} · Paid: ৳{Number(d.paid_amount).toLocaleString()}
-                        </p>
-                      </div>
-                      <StatusText status={String(d.status)} />
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {student360Tab === 'audit' && (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 text-xs max-h-64 overflow-y-auto">
-                {student360.auditLogs.length === 0 ? (
-                  <p className="p-4 text-slate-500">No audit history for this student.</p>
-                ) : (
-                  student360.auditLogs.map((l, i) => (
-                    <div key={i} className="px-4 py-2.5">
-                      <p className="font-medium text-slate-900">
-                        {String(l.action_type)} · {String(l.field_name)} ({String(l.actor_name)})
-                      </p>
-                      <p className="text-slate-500 mt-0.5">
-                        {String(l.previous_value || '—')} → {String(l.new_value || '—')} · {String(l.created_at)}
-                      </p>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
+        institutionName={user?.organizationName || 'Educational Institution'}
+        institutionLogoUrl={logoUrl}
+        canViewAudit={['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '')}
+        onEditStudent={(st) => {
+          setStudent360(null);
+          openEditStudentModal(st);
+        }}
+      />
 
       {/* Update Admission Status Modal */}
       <Modal
@@ -1338,9 +2145,11 @@ export function StudentManagementModule() {
             onChange={(e) => setAdmissionStatusVal(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white capitalize"
           >
-            <option value="approved">Approved</option>
-            <option value="pending">Pending</option>
-            <option value="rejected">Rejected</option>
+            {admissionStatusOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
           <div className="flex justify-end gap-2 pt-2">
             <button
@@ -1363,7 +2172,7 @@ export function StudentManagementModule() {
                   });
                   addToast('success', 'Admission status updated');
                   setAdmissionUpdateTarget(null);
-                  await loadData();
+                  await refreshAll();
                 } catch (err: unknown) {
                   addToast('error', 'Failed', err instanceof ApiError ? err.message : undefined);
                 } finally {
@@ -1378,7 +2187,7 @@ export function StudentManagementModule() {
         </div>
       </Modal>
 
-      {/* Change Class / Section Modal */}
+      {/* Change Class / Section Modal (Cascading) */}
       <Modal
         open={Boolean(classChangeTarget)}
         onClose={() => setClassChangeTarget(null)}
@@ -1400,7 +2209,7 @@ export function StudentManagementModule() {
               className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
             >
               <option value="">Select Class</option>
-              {classes.map((c) => (
+              {changeClasses.map((c) => (
                 <option key={c.id} value={String(c.id)}>
                   {c.name}
                 </option>
@@ -1408,20 +2217,30 @@ export function StudentManagementModule() {
             </select>
           </div>
           <div>
-            <label className="block text-slate-700 mb-1">New Section</label>
+            <label className="flex items-center justify-between text-slate-700 mb-1">
+              <span>New Section</span>
+              {loadingChangeSections && <Loader2 className="w-3 h-3 animate-spin text-blue-600" />}
+            </label>
             <select
+              disabled={!newClassId || loadingChangeSections}
               value={newSectionId}
               onChange={(e) => setNewSectionId(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
+              className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white disabled:bg-slate-100"
             >
-              <option value="">None</option>
-              {sections
-                .filter((sec) => String(sec.class_id) === newClassId)
-                .map((sec) => (
-                  <option key={sec.id} value={String(sec.id)}>
-                    {sec.name}
-                  </option>
-                ))}
+              <option value="">
+                {!newClassId
+                  ? 'Select Class First'
+                  : loadingChangeSections
+                    ? 'Loading sections...'
+                    : changeSections.length === 0
+                      ? 'No sections for class'
+                      : 'None'}
+              </option>
+              {changeSections.map((sec) => (
+                <option key={sec.id} value={String(sec.id)}>
+                  {sec.name}
+                </option>
+              ))}
             </select>
           </div>
           <div>
@@ -1458,14 +2277,14 @@ export function StudentManagementModule() {
                   });
                   addToast('success', 'Class/section updated successfully');
                   setClassChangeTarget(null);
-                  await loadData();
+                  await refreshAll();
                 } catch (err: unknown) {
                   addToast('error', 'Failed', err instanceof ApiError ? err.message : undefined);
                 } finally {
                   setSaving(false);
                 }
               }}
-              className="px-4 py-2 font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+              className="px-4 py-2 font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-60"
             >
               Save Reassignment
             </button>
@@ -1473,19 +2292,35 @@ export function StudentManagementModule() {
         </div>
       </Modal>
 
-      {/* Settings Modal */}
+      {/* Settings Modal (Prefixes, Groups, Shifts) */}
       <Modal open={settingsModalOpen} onClose={() => setSettingsModalOpen(false)} title="Student Management Settings" maxWidth="md">
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             setSaving(true);
             try {
+              const parsedGroups = groupsText
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const parsedShifts = shiftsText
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const updatedConfig: StudentConfig = {
+                ...studentConfig,
+                enableGroups: Boolean(studentConfig.enableGroups || parsedGroups.length > 0),
+                availableGroups: parsedGroups,
+                enableShifts: Boolean(studentConfig.enableShifts || parsedShifts.length > 0),
+                availableShifts: parsedShifts,
+              };
               await apiFetch('/api/org/student-settings', {
                 method: 'PATCH',
-                body: JSON.stringify({ studentConfig }),
+                body: JSON.stringify({ studentConfig: updatedConfig }),
               });
               addToast('success', 'Student settings saved');
               setSettingsModalOpen(false);
+              await loadDropdownOptions();
             } catch (err: unknown) {
               addToast('error', 'Failed', err instanceof ApiError ? err.message : undefined);
             } finally {
@@ -1494,7 +2329,9 @@ export function StudentManagementModule() {
           }}
           className="space-y-4 text-xs"
         >
-          <p className="text-slate-600">Configure default prefixes, status, and admission requirements for your institution.</p>
+          <p className="text-slate-600">
+            Configure ID prefixes, default admission status, and institution-specific Groups &amp; Shifts loaded dynamically in admission dropdowns.
+          </p>
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-slate-700 mb-1">Student ID Prefix</label>
@@ -1526,6 +2363,44 @@ export function StudentManagementModule() {
               <option value="pending">Pending</option>
             </select>
           </div>
+          <div className="pt-2 border-t border-slate-100 space-y-3">
+            <div>
+              <label className="flex items-center gap-2 font-medium text-slate-800 mb-1">
+                <input
+                  type="checkbox"
+                  checked={Boolean(studentConfig.enableGroups)}
+                  onChange={(e) => setStudentConfig({ ...studentConfig, enableGroups: e.target.checked })}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                <span>Enable Academic Groups (comma-separated)</span>
+              </label>
+              <input
+                type="text"
+                value={groupsText}
+                onChange={(e) => setGroupsText(e.target.value)}
+                placeholder="e.g. Science, Commerce, Humanities"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="flex items-center gap-2 font-medium text-slate-800 mb-1">
+                <input
+                  type="checkbox"
+                  checked={Boolean(studentConfig.enableShifts)}
+                  onChange={(e) => setStudentConfig({ ...studentConfig, enableShifts: e.target.checked })}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                <span>Enable Institution Shifts (comma-separated)</span>
+              </label>
+              <input
+                type="text"
+                value={shiftsText}
+                onChange={(e) => setShiftsText(e.target.value)}
+                placeholder="e.g. Morning, Day"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+              />
+            </div>
+          </div>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -1545,20 +2420,20 @@ export function StudentManagementModule() {
       <StudentImportModal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
-        onSuccess={loadData}
-        classes={classes}
+        onSuccess={refreshAll}
+        classes={allActiveClasses}
       />
 
       <StudentPdfReportModal
         isOpen={pdfReportModalOpen}
         onClose={() => setPdfReportModalOpen(false)}
         title="Student Information & Admission Directory"
-        subtitle={classFilter !== 'all' ? `Class Filter Applied` : 'All Enrolled Students'}
+        subtitle={classFilter !== 'all' ? 'Filtered Student Directory' : 'All Enrolled Students'}
         institutionName={user?.organizationName || 'Educational Institution'}
         institutionLogoUrl={logoUrl}
-        filtersSummary={`Class: ${classFilter}, Status: ${statusFilter}`}
-        totalCount={filteredStudents.length}
-        students={filteredStudents as unknown as Array<Record<string, unknown>>}
+        filtersSummary={`Class: ${classFilter}, Status: ${statusFilter}${dateFrom || dateTo ? `, Date: ${dateFrom || '...'} to ${dateTo || '...'}` : ''}`}
+        totalCount={displayedStudents.length}
+        students={displayedStudents as unknown as Array<Record<string, unknown>>}
       />
 
       {/* Confirmations */}
@@ -1572,11 +2447,15 @@ export function StudentManagementModule() {
             const nextArchived = archiveTarget.is_archived ? 0 : 1;
             await apiFetch(`/api/org/users/${archiveTarget.id}`, {
               method: 'PATCH',
-              body: JSON.stringify({ isArchived: nextArchived, status: nextArchived ? 'inactive' : 'active' }),
+              body: JSON.stringify({
+                isArchived: nextArchived,
+                academicStatus: nextArchived ? 'inactive' : 'active',
+                status: nextArchived ? 'inactive' : 'active',
+              }),
             });
             addToast('success', nextArchived ? 'Student archived' : 'Student restored');
             setArchiveTarget(null);
-            await loadData();
+            await refreshAll();
           } catch (err: unknown) {
             addToast('error', 'Failed', err instanceof ApiError ? err.message : undefined);
           } finally {
@@ -1599,7 +2478,7 @@ export function StudentManagementModule() {
             await apiFetch(`/api/org/users/${deleteTarget.id}`, { method: 'DELETE' });
             addToast('success', 'Student removed');
             setDeleteTarget(null);
-            await loadData();
+            await refreshAll();
           } catch (err: unknown) {
             addToast('error', 'Failed', err instanceof ApiError ? err.message : undefined);
           } finally {
@@ -1607,8 +2486,8 @@ export function StudentManagementModule() {
           }
         }}
         title="Delete Student Account"
-        message={`Remove ${deleteTarget?.full_name} permanently from the institution?`}
-        confirmLabel="Delete"
+        message={`Permanently delete ${deleteTarget?.full_name}? All enrollment and result history linked to this student will also be removed.`}
+        confirmLabel="Delete Permanently"
         destructive
         loading={saving}
       />

@@ -7,7 +7,7 @@ interface ModalProps {
   title: string;
   description?: string;
   children: React.ReactNode;
-  maxWidth?: 'sm' | 'md' | 'lg' | 'xl';
+  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
 }
 
 export function Modal({
@@ -36,7 +36,9 @@ export function Modal({
         ? 'max-w-2xl'
         : maxWidth === 'xl'
           ? 'max-w-3xl'
-          : 'max-w-lg';
+          : maxWidth === '2xl'
+            ? 'max-w-5xl'
+            : 'max-w-lg';
 
   return (
     <div

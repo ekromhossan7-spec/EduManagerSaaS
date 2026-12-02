@@ -1,12 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowRightLeft,
+  AlertTriangle,
   Award,
   CheckCircle2,
   ClipboardEdit,
+  Download,
   FileCheck2,
+  FileText,
+  Globe,
+  Laptop,
+  Pencil,
   Plus,
-  RotateCcw,
+  Printer,
+  Settings2,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { BulkImportModal, CsvExportButton } from '../ui/BulkCsvTools.tsx';
@@ -17,78 +24,163 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { useUiConfig } from '../../context/ThemeUiContext.tsx';
 import { ApiError, apiFetch } from '../../lib/api.ts';
 import type { CsvColumnDef } from '../../lib/csv.ts';
+import { downloadStudentMarksheetPdf } from '../../lib/pdf.ts';
 import type {
   AcademicSessionRecord,
   ClassRecord,
   ExaminationRecord,
+  OrganizationRecord,
+  PromotionRules,
   ResultRecord,
+  SectionRecord,
   SubjectRecord,
 } from '../../types/index.ts';
+import { ExamPromotionView } from './ExamPromotionView.tsx';
+import { ExamTabulationView } from './ExamTabulationView.tsx';
+import { OnlineExamManagerModal } from './OnlineExamManagerModal.tsx';
+
+export type ExamModuleView = 'exams' | 'marks' | 'results' | 'tabulation' | 'promotions';
 
 interface ExaminationModuleProps {
-  initialView?: 'exams' | 'marks' | 'results' | 'promotions';
+  initialView?: ExamModuleView;
+}
+
+interface MarksSheetEntry {
+  student_user_id: number;
+  full_name: string;
+  student_code: string;
+  roll_number: string;
+  section_id: number | null;
+  section_name: string | null;
+  obtained_marks: number | null;
+  theory_marks: number | null;
+  practical_marks: number | null;
+  source_type: string;
+  remarks: string;
+  mark_status: string | null;
+  online_attempt_status: string | null;
+  online_score: number | null;
+}
+
+interface RevisionRecord {
+  id: number;
+  examination_id: number;
+  examination_name: string;
+  student_name: string;
+  subject_name: string;
+  previous_marks: number;
+  new_marks: number;
+  reason: string;
+  revised_by_name: string;
+  created_at: string;
 }
 
 export function ExaminationModule({ initialView = 'exams' }: ExaminationModuleProps) {
   const { user, addToast } = useAuth();
   const { t } = useUiConfig();
-  const [view, setView] = useState<'exams' | 'marks' | 'results' | 'promotions'>(initialView);
+  const [view, setView] = useState<ExamModuleView>(initialView);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const [organization, setOrganization] = useState<OrganizationRecord | null>(null);
+  const [enableMeritRank, setEnableMeritRank] = useState(true);
   const [sessions, setSessions] = useState<AcademicSessionRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
+  const [sections, setSections] = useState<SectionRecord[]>([]);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
   const [results, setResults] = useState<ResultRecord[]>([]);
-  const [weightedResults, setWeightedResults] = useState<Array<{
-    student_user_id: number;
-    student_name: string;
-    student_code: string;
-    roll_number: string;
-    final_percentage: number;
-    final_gpa: number;
-    final_grade: string;
-    pass_fail: string;
-  }>>([]);
+  const [revisions, setRevisions] = useState<RevisionRecord[]>([]);
+  const [promotionRules, setPromotionRules] = useState<PromotionRules>({
+    minGpa: 1.0,
+    minPercentage: 33,
+    allowWithFailedSubjects: false,
+    maxFailedSubjects: 0,
+    requirePublishedExam: false,
+  });
 
-  // Exam create modal
+  // Filters on Exams list
+  const [examSessionFilter, setExamSessionFilter] = useState('');
+  const [examClassFilter, setExamClassFilter] = useState('');
+  const [examModeFilter, setExamModeFilter] = useState('');
+
+  // Exam create/edit modal
   const [examModalOpen, setExamModalOpen] = useState(false);
+  const [editingExamId, setEditingExamId] = useState<number | null>(null);
   const [examForm, setExamForm] = useState({
     sessionId: '',
     classId: '',
+    sectionId: '',
     name: '',
     category: 'half_yearly',
+    deliveryMode: 'offline' as 'offline' | 'online' | 'hybrid',
+    onlineDurationMinutes: '45',
+    onlineInstructions: '',
+    isOnlinePublished: false,
     startDate: '',
     endDate: '',
     resultPublishDate: '',
     weightage: '50',
   });
 
+  // Promotion rules modal
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
+  const [rulesDraft, setRulesDraft] = useState<PromotionRules>(promotionRules);
+
   // Add exam subject modal
   const [examSubjTarget, setExamSubjTarget] = useState<ExaminationRecord | null>(null);
-  const [examSubjForm, setExamSubjForm] = useState({ subjectId: '', fullMarks: '100', passMarks: '33', examDate: '' });
+  const [examSubjForm, setExamSubjForm] = useState({
+    subjectId: '',
+    fullMarks: '100',
+    passMarks: '33',
+    hasPractical: false,
+    theoryFullMarks: '70',
+    practicalFullMarks: '30',
+    examDate: '',
+  });
+
+  // Online exam manager modal
+  const [onlineExamTarget, setOnlineExamTarget] = useState<ExaminationRecord | null>(null);
 
   // Marks entry state
   const [marksExamId, setMarksExamId] = useState('');
+  const [marksSectionId, setMarksSectionId] = useState('');
   const [marksSubjectId, setMarksSubjectId] = useState('');
-  const [marksSheet, setMarksSheet] = useState<Array<{
-    student_user_id: number;
-    full_name: string;
-    student_code: string;
-    roll_number: string;
-    obtained_marks: number | null;
-    mark_status: string | null;
-  }>>([]);
+  const [marksSheet, setMarksSheet] = useState<MarksSheetEntry[]>([]);
+  const [marksSubjectMeta, setMarksSubjectMeta] = useState<{
+    full_marks: number;
+    pass_marks: number;
+    has_practical: number;
+    theory_full_marks: number;
+    practical_full_marks: number;
+  }>({ full_marks: 100, pass_marks: 33, has_practical: 0, theory_full_marks: 100, practical_full_marks: 0 });
   const [marksInput, setMarksInput] = useState<Record<number, string>>({});
-  const [marksFull, setMarksFull] = useState(100);
+  const [theoryInput, setTheoryInput] = useState<Record<number, string>>({});
+  const [practicalInput, setPracticalInput] = useState<Record<number, string>>({});
+  const [remarksInput, setRemarksInput] = useState<Record<number, string>>({});
   const [bulkMarksOpen, setBulkMarksOpen] = useState(false);
   const [bulkMarksAction, setBulkMarksAction] = useState<'draft' | 'submitted'>('draft');
 
-  // Results filter & revision modal
+  // Results filter, report card preview & revision modal
+  const [resultSessionFilter, setResultSessionFilter] = useState('');
+  const [resultClassFilter, setResultClassFilter] = useState('');
+  const [resultSectionFilter, setResultSectionFilter] = useState('');
   const [resultExamFilter, setResultExamFilter] = useState('');
+  const [reportCardTarget, setReportCardTarget] = useState<ResultRecord | null>(null);
   const [weightedSessionId, setWeightedSessionId] = useState('');
   const [weightedClassId, setWeightedClassId] = useState('');
+  const [weightedResults, setWeightedResults] = useState<
+    Array<{
+      student_user_id: number;
+      student_name: string;
+      student_code: string;
+      roll_number: string;
+      final_percentage: number;
+      final_gpa: number;
+      final_grade: string;
+      pass_fail: string;
+    }>
+  >([]);
   const [reviseModalOpen, setReviseModalOpen] = useState(false);
   const [reviseForm, setReviseForm] = useState({
     examinationId: '',
@@ -97,29 +189,6 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     newMarks: '',
     reason: '',
   });
-
-  // Promotion state
-  const [promoBatches, setPromoBatches] = useState<Array<{
-    id: number;
-    from_session_name: string;
-    to_session_name: string;
-    from_class_name: string;
-    to_class_name: string;
-    total_promoted: number;
-    total_repeated: number;
-    status: string;
-    created_at: string;
-  }>>([]);
-  const [promoForm, setPromoForm] = useState({ fromSessionId: '', toSessionId: '', fromClassId: '', toClassId: '' });
-  const [promoPreview, setPromoPreview] = useState<Array<{
-    student_user_id: number;
-    full_name: string;
-    student_code: string;
-    roll_number: string;
-    gpa: number | null;
-    pass_fail: string | null;
-    decision: string;
-  }>>([]);
 
   const canAdminExam = ['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '');
 
@@ -130,24 +199,39 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
   const loadBase = useCallback(async () => {
     setLoading(true);
     try {
-      const [sessRes, clsRes, subjRes, exRes, resData] = await Promise.all([
+      const [sessRes, clsRes, secRes, subjRes, exRes, resData, settingsRes] = await Promise.all([
         apiFetch<{ sessions: AcademicSessionRecord[] }>('/api/org/sessions'),
         apiFetch<{ classes: ClassRecord[] }>('/api/org/classes'),
+        apiFetch<{ sections: SectionRecord[] }>('/api/org/sections'),
         apiFetch<{ subjects: SubjectRecord[] }>('/api/org/subjects'),
         apiFetch<{ examinations: ExaminationRecord[] }>('/api/org/examinations'),
-        apiFetch<{ results: ResultRecord[] }>('/api/org/results'),
+        apiFetch<{
+          organization?: OrganizationRecord;
+          enableMeritRank?: boolean;
+          results: ResultRecord[];
+          revisions?: RevisionRecord[];
+        }>('/api/org/results'),
+        apiFetch<{
+          organization: OrganizationRecord;
+          settings: { promotionRules?: PromotionRules; enableMeritRank?: boolean };
+        }>('/api/org/settings'),
       ]);
-      setSessions(sessRes.sessions);
-      setClasses(clsRes.classes);
-      setSubjects(subjRes.subjects);
-      setExams(exRes.examinations);
-      setResults(resData.results);
 
-      if (canAdminExam) {
-        const promoRes = await apiFetch<{ batches: typeof promoBatches }>('/api/org/promotions');
-        setPromoBatches(promoRes.batches);
+      setSessions(sessRes.sessions || []);
+      setClasses(clsRes.classes || []);
+      setSections(secRes.sections || []);
+      setSubjects(subjRes.subjects || []);
+      setExams(exRes.examinations || []);
+      setResults(resData.results || []);
+      setRevisions(resData.revisions || []);
+      setOrganization(resData.organization || settingsRes.organization || null);
+      setEnableMeritRank(resData.enableMeritRank ?? settingsRes.settings?.enableMeritRank ?? true);
+      if (settingsRes.settings?.promotionRules) {
+        setPromotionRules(settingsRes.settings.promotionRules);
+        setRulesDraft(settingsRes.settings.promotionRules);
       }
-      if (!marksExamId && exRes.examinations[0]) {
+
+      if (!marksExamId && exRes.examinations?.[0]) {
         setMarksExamId(String(exRes.examinations[0].id));
         if (exRes.examinations[0].subjects?.[0]) {
           setMarksSubjectId(String(exRes.examinations[0].subjects[0].subject_id));
@@ -158,7 +242,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     } finally {
       setLoading(false);
     }
-  }, [addToast, canAdminExam, marksExamId]);
+  }, [addToast, marksExamId]);
 
   useEffect(() => {
     loadBase();
@@ -170,22 +254,64 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
       return;
     }
     try {
+      const qs = new URLSearchParams({
+        examinationId: marksExamId,
+        subjectId: marksSubjectId,
+      });
+      if (marksSectionId) qs.set('sectionId', marksSectionId);
+
       const data = await apiFetch<{
-        examSubject: { full_marks: number };
-        entries: typeof marksSheet;
-      }>(`/api/org/marks?examinationId=${marksExamId}&subjectId=${marksSubjectId}`);
-      setMarksSheet(data.entries);
-      setMarksFull(Number(data.examSubject.full_marks));
-      const initial: Record<number, string> = {};
-      for (const e of data.entries) {
-        initial[e.student_user_id] = e.obtained_marks !== null && e.obtained_marks !== undefined ? String(e.obtained_marks) : '0';
+        examSubject: {
+          full_marks: number;
+          pass_marks: number;
+          has_practical: number;
+          theory_full_marks: number | null;
+          practical_full_marks: number;
+        };
+        entries: MarksSheetEntry[];
+      }>(`/api/org/marks?${qs.toString()}`);
+
+      const full = Number(data.examSubject.full_marks || 100);
+      const hasPrac = Number(data.examSubject.has_practical || 0);
+      const pracFull = Number(data.examSubject.practical_full_marks || 0);
+      const theoFull = Number(data.examSubject.theory_full_marks ?? full - pracFull);
+
+      setMarksSubjectMeta({
+        full_marks: full,
+        pass_marks: Number(data.examSubject.pass_marks || 33),
+        has_practical: hasPrac,
+        theory_full_marks: theoFull,
+        practical_full_marks: pracFull,
+      });
+      setMarksSheet(data.entries || []);
+
+      const initMarks: Record<number, string> = {};
+      const initTheo: Record<number, string> = {};
+      const initPrac: Record<number, string> = {};
+      const initRem: Record<number, string> = {};
+      for (const e of data.entries || []) {
+        const total = e.obtained_marks !== null && e.obtained_marks !== undefined ? String(e.obtained_marks) : '0';
+        const theo =
+          e.theory_marks !== null && e.theory_marks !== undefined
+            ? String(e.theory_marks)
+            : e.obtained_marks !== null
+              ? String(e.obtained_marks)
+              : '0';
+        const prac = e.practical_marks !== null && e.practical_marks !== undefined ? String(e.practical_marks) : '0';
+        initMarks[e.student_user_id] = total;
+        initTheo[e.student_user_id] = theo;
+        initPrac[e.student_user_id] = prac;
+        initRem[e.student_user_id] = e.remarks || '';
       }
-      setMarksInput(initial);
+      setMarksInput(initMarks);
+      setTheoryInput(initTheo);
+      setPracticalInput(initPrac);
+      setRemarksInput(initRem);
     } catch (err) {
       setMarksSheet([]);
       addToast('error', 'Marks access error', err instanceof ApiError ? err.message : undefined);
     }
-  }, [marksExamId, marksSubjectId, addToast]);
+  }, [marksExamId, marksSubjectId, marksSectionId, addToast]);
 
   useEffect(() => {
     if (view === 'marks') {
@@ -193,14 +319,57 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     }
   }, [view, loadMarksSheet]);
 
-  const handleSaveMarks = async (action: 'draft' | 'submitted') => {
+  const validateMarksRow = (studentUserId: number): string | null => {
+    if (marksSubjectMeta.has_practical) {
+      const th = Number(theoryInput[studentUserId] ?? 0);
+      const pr = Number(practicalInput[studentUserId] ?? 0);
+      if (!Number.isFinite(th) || th < 0 || th > marksSubjectMeta.theory_full_marks) {
+        return `Theory max ${marksSubjectMeta.theory_full_marks}`;
+      }
+      if (!Number.isFinite(pr) || pr < 0 || pr > marksSubjectMeta.practical_full_marks) {
+        return `Practical max ${marksSubjectMeta.practical_full_marks}`;
+      }
+      if (th + pr > marksSubjectMeta.full_marks) {
+        return `Total exceeds ${marksSubjectMeta.full_marks}`;
+      }
+    } else {
+      const val = Number(marksInput[studentUserId] ?? 0);
+      if (!Number.isFinite(val) || val < 0 || val > marksSubjectMeta.full_marks) {
+        return `Must be 0–${marksSubjectMeta.full_marks}`;
+      }
+    }
+    return null;
+  };
+
+  const hasInvalidMarks = marksSheet.some((row) => validateMarksRow(row.student_user_id) !== null);
+
+  const handleSaveMarks = async (action: 'draft' | 'submitted' | 'approved') => {
     if (!marksExamId || !marksSubjectId) return;
+    if (hasInvalidMarks) {
+      addToast('error', 'Invalid marks detected', 'Please ensure all marks stay within configured subject limits.');
+      return;
+    }
     setSaving(true);
     try {
-      const entries = marksSheet.map((s) => ({
-        studentUserId: s.student_user_id,
-        obtainedMarks: Number(marksInput[s.student_user_id] ?? 0),
-      }));
+      const entries = marksSheet.map((s) => {
+        if (marksSubjectMeta.has_practical) {
+          const th = Number(theoryInput[s.student_user_id] ?? 0);
+          const pr = Number(practicalInput[s.student_user_id] ?? 0);
+          return {
+            studentUserId: s.student_user_id,
+            theoryMarks: th,
+            practicalMarks: pr,
+            obtainedMarks: Math.round((th + pr) * 100) / 100,
+            remarks: remarksInput[s.student_user_id] || '',
+          };
+        }
+        return {
+          studentUserId: s.student_user_id,
+          obtainedMarks: Number(marksInput[s.student_user_id] ?? 0),
+          remarks: remarksInput[s.student_user_id] || '',
+        };
+      });
+
       const res = await apiFetch<{ message: string }>('/api/org/marks', {
         method: 'POST',
         body: JSON.stringify({
@@ -236,32 +405,98 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     }
   };
 
-  const selectedMarksExam = exams.find((e) => String(e.id) === marksExamId);
+  const openCreateExamModal = () => {
+    const activeSes = sessions.find((s) => s.status === 'active') || sessions[0];
+    setEditingExamId(null);
+    setExamForm({
+      sessionId: activeSes ? String(activeSes.id) : '',
+      classId: classes[0] ? String(classes[0].id) : '',
+      sectionId: '',
+      name: '',
+      category: 'half_yearly',
+      deliveryMode: 'offline',
+      onlineDurationMinutes: '45',
+      onlineInstructions: '',
+      isOnlinePublished: false,
+      startDate: '',
+      endDate: '',
+      resultPublishDate: '',
+      weightage: '50',
+    });
+    setExamModalOpen(true);
+  };
 
-  const filteredResults = results.filter((r) => !resultExamFilter || String(r.examination_id) === resultExamFilter);
+  const openEditExamModal = (ex: ExaminationRecord) => {
+    setEditingExamId(ex.id);
+    setExamForm({
+      sessionId: String(ex.session_id),
+      classId: String(ex.class_id),
+      sectionId: ex.section_id ? String(ex.section_id) : '',
+      name: ex.name,
+      category: ex.category || 'half_yearly',
+      deliveryMode: (ex.delivery_mode || 'offline') as 'offline' | 'online' | 'hybrid',
+      onlineDurationMinutes: String(ex.online_duration_minutes || 45),
+      onlineInstructions: ex.online_instructions || '',
+      isOnlinePublished: Boolean(ex.is_online_published),
+      startDate: ex.start_date || '',
+      endDate: ex.end_date || '',
+      resultPublishDate: ex.result_publish_date || '',
+      weightage: String(ex.weightage ?? 50),
+    });
+    setExamModalOpen(true);
+  };
+
+  const selectedMarksExam = exams.find((e) => String(e.id) === marksExamId);
+  const marksClassSections = sections.filter((s) =>
+    selectedMarksExam ? String(s.class_id) === String(selectedMarksExam.class_id) : false
+  );
+
+  const filteredExams = exams.filter((ex) => {
+    if (examSessionFilter && String(ex.session_id) !== examSessionFilter) return false;
+    if (examClassFilter && String(ex.class_id) !== examClassFilter) return false;
+    if (examModeFilter && (ex.delivery_mode || 'offline') !== examModeFilter) return false;
+    return true;
+  });
+
+  const filteredResults = results.filter((r) => {
+    if (resultSessionFilter && String(r.session_id) !== resultSessionFilter) return false;
+    if (resultClassFilter && String(r.class_id) !== resultClassFilter) return false;
+    if (resultSectionFilter && String(r.section_id || '') !== resultSectionFilter) return false;
+    if (resultExamFilter && String(r.examination_id) !== resultExamFilter) return false;
+    return true;
+  });
+
+  const resultClassSections = sections.filter(
+    (s) => !resultClassFilter || String(s.class_id) === resultClassFilter
+  );
+
+  const examModalSections = sections.filter((s) => String(s.class_id) === examForm.classId);
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-slate-900">{t('exams.title')}</h1>
+          <h1 className="text-2xl font-semibold text-slate-900">
+            {t('exams.title', 'Examinations, Grading & Promotions')}
+          </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Configure exams, record subject marks, verify GPA &amp; merit rankings through approval stages, and process session promotions.
+            Unified offline &amp; online examinations, manual/bulk mark entry, GPA grading, class tabulation, and exam-driven promotion.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-md self-start">
           {[
-            { id: 'exams', label: t('exams.tabExams') },
-            { id: 'marks', label: t('exams.tabMarks') },
-            { id: 'results', label: t('exams.tabResults') },
-            ...(canAdminExam ? [{ id: 'promotions', label: t('exams.tabPromotions') }] : []),
+            { id: 'exams', label: t('exams.tabExams', 'Examinations') },
+            { id: 'marks', label: t('exams.tabMarks', 'Mark Entry') },
+            { id: 'results', label: t('exams.tabResults', 'Result') },
+            { id: 'tabulation', label: t('exams.tabTabulation', 'Tabulation') },
+            ...(canAdminExam ? [{ id: 'promotions', label: t('exams.tabPromotions', 'Student Promotion') }] : []),
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
-              onClick={() => setView(tab.id as typeof view)}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                view === tab.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              onClick={() => setView(tab.id as ExamModuleView)}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                view === tab.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               {tab.label}
@@ -270,136 +505,248 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
         </div>
       </div>
 
+      {/* VIEW 1: EXAMINATIONS (UNIFIED ONLINE + MANUAL/OFFLINE) */}
       {view === 'exams' && (
         <div className="space-y-4">
-          {canAdminExam && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  const activeSes = sessions.find((s) => s.status === 'active') || sessions[0];
-                  setExamForm({
-                    sessionId: activeSes ? String(activeSes.id) : '',
-                    classId: classes[0] ? String(classes[0].id) : '',
-                    name: '',
-                    category: 'half_yearly',
-                    startDate: '',
-                    endDate: '',
-                    resultPublishDate: '',
-                    weightage: '50',
-                  });
-                  setExamModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+          <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={examSessionFilter}
+                onChange={(e) => setExamSessionFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Create Examination</span>
-              </button>
+                <option value="">All Sessions</option>
+                {sessions.map((s) => (
+                  <option key={s.id} value={String(s.id)}>{s.name}</option>
+                ))}
+              </select>
+              <select
+                value={examClassFilter}
+                onChange={(e) => setExamClassFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+              >
+                <option value="">All Classes</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.name}</option>
+                ))}
+              </select>
+              <select
+                value={examModeFilter}
+                onChange={(e) => setExamModeFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+              >
+                <option value="">All Exam Modes</option>
+                <option value="offline">Manual / Offline</option>
+                <option value="online">Online Exam</option>
+                <option value="hybrid">Hybrid (Online + Offline)</option>
+              </select>
             </div>
-          )}
+
+            {canAdminExam && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRulesDraft(promotionRules);
+                    setRulesModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>Promotion Rules</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openCreateExamModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create Examination</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="grid gap-4">
-            {exams.length === 0 ? (
+            {filteredExams.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-500">
-                No examinations configured yet.
+                No examinations match the selected filters.
               </div>
             ) : (
-              exams.map((ex) => (
-                <div key={ex.id} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base font-semibold text-slate-900">{ex.name}</h3>
-                        <StatusText status={ex.approval_status} />
+              filteredExams.map((ex) => {
+                const mode = ex.delivery_mode || 'offline';
+                const isOnlineCapable = mode === 'online' || mode === 'hybrid';
+                return (
+                  <div key={ex.id} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-base font-semibold text-slate-900">{ex.name}</h3>
+                          <StatusText status={ex.approval_status} />
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border ${
+                              mode === 'online'
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                : mode === 'hybrid'
+                                  ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {isOnlineCapable ? <Globe className="w-3 h-3" /> : <FileText className="w-3 h-3" />}
+                            <span>
+                              {mode === 'online' ? 'Online Exam' : mode === 'hybrid' ? 'Hybrid Exam' : 'Manual / Offline'}
+                            </span>
+                          </span>
+                          {isOnlineCapable && Boolean(ex.is_online_published) && (
+                            <span className="px-2 py-0.5 text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+                              Online Open ({ex.online_duration_minutes || 45}m)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                          {ex.class_name}
+                          {ex.section_name ? ` (${ex.section_name})` : ''} · Session {ex.session_name} · Weightage{' '}
+                          {ex.weightage}% · {ex.start_date || 'TBD'} → {ex.end_date || 'TBD'}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                        {ex.class_name} · Session {ex.session_name} · Weightage {ex.weightage}% · {ex.start_date || 'TBD'} → {ex.end_date || 'TBD'}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {canAdminExam && (
-                        <>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canAdminExam && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditExamModal(ex)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExamSubjTarget(ex);
+                                setExamSubjForm({
+                                  subjectId: subjects[0] ? String(subjects[0].id) : '',
+                                  fullMarks: '100',
+                                  passMarks: '33',
+                                  hasPractical: false,
+                                  theoryFullMarks: '70',
+                                  practicalFullMarks: '30',
+                                  examDate: '',
+                                });
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                            >
+                              + Add Subject
+                            </button>
+                          </>
+                        )}
+
+                        {isOnlineCapable && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setExamSubjTarget(ex);
-                              setExamSubjForm({
-                                subjectId: subjects[0] ? String(subjects[0].id) : '',
-                                fullMarks: '100',
-                                passMarks: '33',
-                                examDate: '',
-                              });
-                            }}
-                            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                            onClick={() => setOnlineExamTarget(ex)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded cursor-pointer"
                           >
-                            + Add Subject
+                            <Laptop className="w-3.5 h-3.5" />
+                            <span>Questions &amp; Online Grading</span>
                           </button>
-                          {ex.approval_status !== 'published' && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => handleWorkflow(ex.id, 'reviewed')}
-                                className="px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded"
-                              >
-                                Mark Reviewed
-                              </button>
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => handleWorkflow(ex.id, 'approved')}
-                                className="px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 rounded"
-                              >
-                                Approve Results
-                              </button>
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => handleWorkflow(ex.id, 'published')}
-                                className="px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded"
-                              >
-                                Publish Results
-                              </button>
-                            </>
-                          )}
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMarksExamId(String(ex.id));
-                          setMarksSubjectId(ex.subjects?.[0] ? String(ex.subjects[0].subject_id) : '');
-                          setView('marks');
-                        }}
-                        className="px-2.5 py-1.5 text-xs font-medium text-blue-700 border border-blue-200 hover:bg-blue-50 rounded"
-                      >
-                        Enter Marks
-                      </button>
-                    </div>
-                  </div>
+                        )}
 
-                  {ex.subjects && ex.subjects.length > 0 && (
-                    <div className="grid sm:grid-cols-3 lg:grid-cols-4 gap-2 pt-3 border-t border-slate-100">
-                      {ex.subjects.map((sub) => (
-                        <div key={sub.id} className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-xs">
-                          <p className="font-medium text-slate-900">{sub.subject_name}</p>
-                          <p className="text-slate-500 font-mono tabular-nums mt-0.5">
-                            Full {sub.full_marks} · Pass {sub.pass_marks}
-                          </p>
-                        </div>
-                      ))}
+                        {canAdminExam && ex.approval_status !== 'published' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => handleWorkflow(ex.id, 'reviewed')}
+                              className="px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded cursor-pointer"
+                            >
+                              Mark Reviewed
+                            </button>
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => handleWorkflow(ex.id, 'approved')}
+                              className="px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 rounded cursor-pointer"
+                            >
+                              Approve Results
+                            </button>
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => handleWorkflow(ex.id, 'published')}
+                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded cursor-pointer"
+                            >
+                              Publish Results
+                            </button>
+                          </>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMarksExamId(String(ex.id));
+                            setMarksSubjectId(ex.subjects?.[0] ? String(ex.subjects[0].subject_id) : '');
+                            setView('marks');
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium text-blue-700 border border-blue-200 hover:bg-blue-50 rounded cursor-pointer"
+                        >
+                          Enter Marks
+                        </button>
+                      </div>
                     </div>
-                  )}
-                </div>
-              ))
+
+                    {ex.subjects && ex.subjects.length > 0 && (
+                      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-3 border-t border-slate-100">
+                        {ex.subjects.map((sub) => (
+                          <div
+                            key={sub.id}
+                            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-xs flex items-start justify-between gap-2"
+                          >
+                            <div>
+                              <p className="font-medium text-slate-900">{sub.subject_name}</p>
+                              <p className="text-slate-500 font-mono tabular-nums mt-0.5">
+                                Full {sub.full_marks} · Pass {sub.pass_marks}
+                                {Boolean(sub.has_practical) &&
+                                  ` (Th ${sub.theory_full_marks ?? 0} + Pr ${sub.practical_full_marks ?? 0})`}
+                              </p>
+                            </div>
+                            {canAdminExam && ex.approval_status !== 'published' && (
+                              <button
+                                type="button"
+                                title="Remove subject from exam"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/org/examinations/${ex.id}/subjects/${sub.subject_id}`, {
+                                      method: 'DELETE',
+                                    });
+                                    addToast('info', 'Subject removed');
+                                    await loadBase();
+                                  } catch (err) {
+                                    addToast('error', 'Remove failed', err instanceof ApiError ? err.message : undefined);
+                                  }
+                                }}
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
             )}
           </div>
         </div>
       )}
 
+      {/* VIEW 2: UNIFIED MANUAL & ONLINE MARK ENTRY */}
       {view === 'marks' && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="grid sm:grid-cols-2 gap-4">
+          <div className="grid sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Examination</label>
               <select
@@ -407,6 +754,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setMarksExamId(nextId);
+                  setMarksSectionId('');
                   const found = exams.find((x) => String(x.id) === nextId);
                   setMarksSubjectId(found?.subjects?.[0] ? String(found.subjects[0].subject_id) : '');
                 }}
@@ -415,8 +763,21 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 <option value="">Select examination</option>
                 {exams.map((ex) => (
                   <option key={ex.id} value={String(ex.id)}>
-                    {ex.name} — {ex.class_name} ({ex.approval_status})
+                    {ex.name} — {ex.class_name} ({(ex.delivery_mode || 'offline').toUpperCase()} · {ex.approval_status})
                   </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Section Filter (Optional)</label>
+              <select
+                value={marksSectionId}
+                onChange={(e) => setMarksSectionId(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="">All Sections</option>
+                {marksClassSections.map((sec) => (
+                  <option key={sec.id} value={String(sec.id)}>{sec.name}</option>
                 ))}
               </select>
             </div>
@@ -430,7 +791,8 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 <option value="">Select subject</option>
                 {(selectedMarksExam?.subjects || []).map((sub) => (
                   <option key={sub.subject_id} value={String(sub.subject_id)}>
-                    {sub.subject_name} (Full: {sub.full_marks}, Pass: {sub.pass_marks})
+                    {sub.subject_name} (Full: {sub.full_marks}, Pass: {sub.pass_marks}
+                    {sub.has_practical ? `, Th ${sub.theory_full_marks} + Pr ${sub.practical_full_marks}` : ''})
                   </option>
                 ))}
               </select>
@@ -439,14 +801,21 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
 
           {marksSheet.length === 0 ? (
             <p className="text-sm text-slate-500 py-8 text-center">
-              Select an examination and subject assigned to you to enter marks.
+              Select an examination and subject assigned to you to record or review student marks.
             </p>
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-                <p className="text-xs text-slate-500">
-                  Enter marks manually below or export the pre-filled student marks sheet for offline CSV editing and bulk upload.
-                </p>
+                <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-slate-900">
+                    Full Marks: {marksSubjectMeta.full_marks} · Pass Marks: {marksSubjectMeta.pass_marks}
+                  </span>
+                  {Boolean(marksSubjectMeta.has_practical) && (
+                    <span className="px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded font-mono">
+                      Theory Max {marksSubjectMeta.theory_full_marks} + Practical Max {marksSubjectMeta.practical_full_marks}
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <CsvExportButton
                     label="Export Marks Sheet CSV"
@@ -455,14 +824,21 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                       { header: 'student_code', accessor: (m) => m.student_code },
                       { header: 'full_name', accessor: (m) => m.full_name },
                       { header: 'roll_number', accessor: (m) => m.roll_number || '' },
+                      ...(marksSubjectMeta.has_practical
+                        ? [
+                            { header: 'theory_marks', accessor: (m: MarksSheetEntry) => theoryInput[m.student_user_id] ?? m.theory_marks ?? 0 },
+                            { header: 'practical_marks', accessor: (m: MarksSheetEntry) => practicalInput[m.student_user_id] ?? m.practical_marks ?? 0 },
+                          ]
+                        : []),
                       { header: 'obtained_marks', accessor: (m) => marksInput[m.student_user_id] ?? m.obtained_marks ?? 0 },
+                      { header: 'remarks', accessor: (m) => remarksInput[m.student_user_id] ?? m.remarks ?? '' },
                     ]}
                     rows={marksSheet}
                   />
                   <button
                     type="button"
                     onClick={() => setBulkMarksOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     <span>Import Marks CSV</span>
@@ -476,77 +852,229 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                     <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                       <th className="px-4 py-2.5">Roll / ID</th>
                       <th className="px-4 py-2.5">Student Name</th>
-                      <th className="px-4 py-2.5">Marks (Max {marksFull})</th>
-                      <th className="px-4 py-2.5">Status</th>
+                      {marksSubjectMeta.has_practical ? (
+                        <>
+                          <th className="px-4 py-2.5">Theory (Max {marksSubjectMeta.theory_full_marks})</th>
+                          <th className="px-4 py-2.5">Practical (Max {marksSubjectMeta.practical_full_marks})</th>
+                          <th className="px-4 py-2.5">Total ({marksSubjectMeta.full_marks})</th>
+                        </>
+                      ) : (
+                        <th className="px-4 py-2.5">Obtained (Max {marksSubjectMeta.full_marks})</th>
+                      )}
+                      <th className="px-4 py-2.5">Remarks</th>
+                      <th className="px-4 py-2.5">Source &amp; Stage</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {marksSheet.map((row) => (
-                      <tr key={row.student_user_id}>
-                        <td className="px-4 py-2 font-mono text-xs text-slate-600">
-                          {row.roll_number || '—'} · {row.student_code}
-                        </td>
-                        <td className="px-4 py-2 font-medium text-slate-900">{row.full_name}</td>
-                        <td className="px-4 py-2">
-                          <input
-                            type="number"
-                            min={0}
-                            max={marksFull}
-                            step="0.5"
-                            value={marksInput[row.student_user_id] ?? '0'}
-                            onChange={(e) =>
-                              setMarksInput((prev) => ({ ...prev, [row.student_user_id]: e.target.value }))
-                            }
-                            className="w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
-                          />
-                        </td>
-                        <td className="px-4 py-2">
-                          <StatusText status={row.mark_status || 'draft'} />
-                        </td>
-                      </tr>
-                    ))}
+                    {marksSheet.map((row) => {
+                      const errMsg = validateMarksRow(row.student_user_id);
+                      const computedTotal = marksSubjectMeta.has_practical
+                        ? Math.round(
+                            (Number(theoryInput[row.student_user_id] ?? 0) +
+                              Number(practicalInput[row.student_user_id] ?? 0)) *
+                              100
+                          ) / 100
+                        : Number(marksInput[row.student_user_id] ?? 0);
+
+                      return (
+                        <tr key={row.student_user_id} className={errMsg ? 'bg-rose-50/40' : undefined}>
+                          <td className="px-4 py-2 font-mono text-xs text-slate-600">
+                            {row.roll_number || '—'} · {row.student_code}
+                            {row.section_name ? <span className="block text-slate-400">Sec {row.section_name}</span> : null}
+                          </td>
+                          <td className="px-4 py-2 font-medium text-slate-900">{row.full_name}</td>
+
+                          {marksSubjectMeta.has_practical ? (
+                            <>
+                              <td className="px-4 py-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={marksSubjectMeta.theory_full_marks}
+                                  step="0.5"
+                                  value={theoryInput[row.student_user_id] ?? '0'}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setTheoryInput((prev) => ({ ...prev, [row.student_user_id]: v }));
+                                    const pr = Number(practicalInput[row.student_user_id] ?? 0);
+                                    setMarksInput((prev) => ({
+                                      ...prev,
+                                      [row.student_user_id]: String(Math.round((Number(v || 0) + pr) * 100) / 100),
+                                    }));
+                                  }}
+                                  className="w-24 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                                />
+                              </td>
+                              <td className="px-4 py-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={marksSubjectMeta.practical_full_marks}
+                                  step="0.5"
+                                  value={practicalInput[row.student_user_id] ?? '0'}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setPracticalInput((prev) => ({ ...prev, [row.student_user_id]: v }));
+                                    const th = Number(theoryInput[row.student_user_id] ?? 0);
+                                    setMarksInput((prev) => ({
+                                      ...prev,
+                                      [row.student_user_id]: String(Math.round((th + Number(v || 0)) * 100) / 100),
+                                    }));
+                                  }}
+                                  className="w-24 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                                />
+                              </td>
+                              <td className="px-4 py-2 font-mono font-semibold tabular-nums">
+                                <span className={errMsg ? 'text-rose-700' : 'text-slate-900'}>{computedTotal}</span>
+                                {errMsg && <span className="block text-[11px] font-sans text-rose-600">{errMsg}</span>}
+                              </td>
+                            </>
+                          ) : (
+                            <td className="px-4 py-2">
+                              <input
+                                type="number"
+                                min={0}
+                                max={marksSubjectMeta.full_marks}
+                                step="0.5"
+                                value={marksInput[row.student_user_id] ?? '0'}
+                                onChange={(e) =>
+                                  setMarksInput((prev) => ({ ...prev, [row.student_user_id]: e.target.value }))
+                                }
+                                className={`w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums border rounded-md ${
+                                  errMsg ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300'
+                                }`}
+                              />
+                              {errMsg && <p className="text-[11px] text-rose-600 mt-0.5">{errMsg}</p>}
+                            </td>
+                          )}
+
+                          <td className="px-4 py-2">
+                            <input
+                              type="text"
+                              placeholder="Optional note"
+                              value={remarksInput[row.student_user_id] ?? ''}
+                              onChange={(e) =>
+                                setRemarksInput((prev) => ({ ...prev, [row.student_user_id]: e.target.value }))
+                              }
+                              className="w-36 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                            />
+                          </td>
+                          <td className="px-4 py-2">
+                            <div className="flex flex-col gap-1">
+                              <div className="flex items-center gap-1.5">
+                                <StatusText status={row.mark_status || 'draft'} />
+                                <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase bg-slate-100 text-slate-600 rounded">
+                                  {row.source_type || 'manual'}
+                                </span>
+                              </div>
+                              {row.online_attempt_status && (
+                                <span className="text-[11px] text-indigo-700 font-mono">
+                                  Online: {row.online_score} ({row.online_attempt_status})
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
+              {hasInvalidMarks && (
+                <div className="flex items-center gap-2 px-3 py-2 bg-rose-50 border border-rose-200 rounded-md text-xs text-rose-800">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>One or more mark entries exceed the configured full marks. Fix highlighted entries before saving.</span>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || hasInvalidMarks}
                   onClick={() => handleSaveMarks('draft')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 cursor-pointer"
                 >
                   <ClipboardEdit className="w-3.5 h-3.5" />
-                  <span>{t('exams.saveMarksButton')}</span>
+                  <span>{t('exams.saveMarksButton', 'Save Draft Marks')}</span>
                 </button>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || hasInvalidMarks}
                   onClick={() => handleSaveMarks('submitted')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 cursor-pointer"
                 >
                   <FileCheck2 className="w-3.5 h-3.5" />
                   <span>Submit for Review</span>
                 </button>
+                {canAdminExam && (
+                  <button
+                    type="button"
+                    disabled={saving || hasInvalidMarks}
+                    onClick={() => handleSaveMarks('approved')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Approve Marks</span>
+                  </button>
+                )}
               </div>
             </>
           )}
         </div>
       )}
 
+      {/* VIEW 3: CENTRALIZED RESULTS, REPORT CARDS & REVISIONS */}
       {view === 'results' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <select
-              value={resultExamFilter ?? ''}
-              onChange={(e) => setResultExamFilter(e.target.value)}
-              className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
-            >
-              <option value="">All Examinations</option>
-              {exams.map((ex) => (
-                <option key={ex.id} value={String(ex.id)}>{ex.name} ({ex.class_name})</option>
-              ))}
-            </select>
+          <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={resultSessionFilter}
+                onChange={(e) => setResultSessionFilter(e.target.value)}
+                className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
+              >
+                <option value="">All Sessions</option>
+                {sessions.map((s) => (
+                  <option key={s.id} value={String(s.id)}>{s.name}</option>
+                ))}
+              </select>
+              <select
+                value={resultClassFilter}
+                onChange={(e) => {
+                  setResultClassFilter(e.target.value);
+                  setResultSectionFilter('');
+                }}
+                className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
+              >
+                <option value="">All Classes</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.name}</option>
+                ))}
+              </select>
+              <select
+                value={resultSectionFilter}
+                onChange={(e) => setResultSectionFilter(e.target.value)}
+                className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
+              >
+                <option value="">All Sections</option>
+                {resultClassSections.map((sec) => (
+                  <option key={sec.id} value={String(sec.id)}>{sec.name}</option>
+                ))}
+              </select>
+              <select
+                value={resultExamFilter ?? ''}
+                onChange={(e) => setResultExamFilter(e.target.value)}
+                className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
+              >
+                <option value="">All Examinations</option>
+                {exams.map((ex) => (
+                  <option key={ex.id} value={String(ex.id)}>
+                    {ex.name} ({ex.class_name})
+                  </option>
+                ))}
+              </select>
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <CsvExportButton
@@ -557,6 +1085,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   { header: 'student_code', accessor: (r) => r.student_code },
                   { header: 'student_name', accessor: (r) => r.student_name },
                   { header: 'roll_number', accessor: (r) => r.roll_number || '' },
+                  { header: 'section_name', accessor: (r) => r.section_name || '' },
                   { header: 'class_name', accessor: (r) => r.class_name },
                   { header: 'session_name', accessor: (r) => r.session_name },
                   { header: 'examination_name', accessor: (r) => r.examination_name },
@@ -575,15 +1104,15 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   type="button"
                   onClick={() => {
                     setReviseForm({
-                      examinationId: exams[0] ? String(exams[0].id) : '',
-                      studentUserId: results[0] ? String(results[0].student_user_id) : '',
+                      examinationId: resultExamFilter || (exams[0] ? String(exams[0].id) : ''),
+                      studentUserId: filteredResults[0] ? String(filteredResults[0].student_user_id) : '',
                       subjectId: subjects[0] ? String(subjects[0].id) : '',
                       newMarks: '',
                       reason: '',
                     });
                     setReviseModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md cursor-pointer"
                 >
                   <Award className="w-3.5 h-3.5" />
                   <span>Authorized Result Revision</span>
@@ -600,7 +1129,11 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               {
                 key: 'rank',
                 header: 'Rank',
-                render: (r) => <span className="font-mono tabular-nums font-semibold text-slate-900">{r.merit_rank ? `#${r.merit_rank}` : '—'}</span>,
+                render: (r) => (
+                  <span className="font-mono tabular-nums font-semibold text-slate-900">
+                    {enableMeritRank && r.merit_rank ? `#${r.merit_rank}` : '—'}
+                  </span>
+                ),
               },
               {
                 key: 'student',
@@ -608,7 +1141,10 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 render: (r) => (
                   <div>
                     <p className="font-medium text-slate-900">{r.student_name}</p>
-                    <p className="text-xs font-mono text-slate-500">{r.student_code} · Roll {r.roll_number || '—'}</p>
+                    <p className="text-xs font-mono text-slate-500">
+                      {r.student_code} · Roll {r.roll_number || '—'}
+                      {r.section_name ? ` · Sec ${r.section_name}` : ''}
+                    </p>
                   </div>
                 ),
               },
@@ -618,7 +1154,9 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 render: (r) => (
                   <div>
                     <p className="text-sm text-slate-800">{r.examination_name}</p>
-                    <p className="text-xs text-slate-500">{r.class_name} · {r.session_name}</p>
+                    <p className="text-xs text-slate-500">
+                      {r.class_name} · {r.session_name} · {(r.delivery_mode || 'offline').toUpperCase()}
+                    </p>
                   </div>
                 ),
               },
@@ -652,15 +1190,92 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   </div>
                 ),
               },
+              {
+                key: 'actions',
+                header: 'Report Card',
+                align: 'right',
+                render: (r) => (
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setReportCardTarget(r)}
+                      className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap cursor-pointer"
+                    >
+                      Report Card
+                    </button>
+                    <button
+                      type="button"
+                      title="Download Marksheet PDF"
+                      onClick={() =>
+                        downloadStudentMarksheetPdf({
+                          organization,
+                          student: {
+                            full_name: r.student_name,
+                            student_code: r.student_code,
+                            admission_number: r.admission_number,
+                            roll_number: r.roll_number,
+                          },
+                          result: r,
+                          enableMeritRank,
+                        })
+                      }
+                      className="p-1.5 text-slate-600 hover:text-slate-900 border border-slate-200 rounded cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ),
+              },
             ]}
           />
+
+          {/* Revision Audit Trail */}
+          {canAdminExam && revisions.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70">
+                <h2 className="text-sm font-semibold text-slate-900">Recent Authorized Result Revisions</h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-600 bg-slate-50/30">
+                      <th className="px-4 py-2">Date</th>
+                      <th className="px-4 py-2">Student</th>
+                      <th className="px-4 py-2">Examination &amp; Subject</th>
+                      <th className="px-4 py-2 text-right">Marks Change</th>
+                      <th className="px-4 py-2">Reason</th>
+                      <th className="px-4 py-2">Revised By</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {revisions.slice(0, 15).map((rev) => (
+                      <tr key={rev.id}>
+                        <td className="px-4 py-2 font-mono text-slate-500">{rev.created_at?.slice(0, 10)}</td>
+                        <td className="px-4 py-2 font-medium text-slate-900">{rev.student_name}</td>
+                        <td className="px-4 py-2 text-slate-700">
+                          {rev.examination_name} · {rev.subject_name}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono tabular-nums">
+                          {rev.previous_marks} → <span className="font-semibold text-blue-700">{rev.new_marks}</span>
+                        </td>
+                        <td className="px-4 py-2 text-slate-600">{rev.reason}</td>
+                        <td className="px-4 py-2 text-slate-600">{rev.revised_by_name}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Weighted Final Session Calculation */}
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">Weighted Final Session Result</h2>
-                <p className="text-xs text-slate-500">Combine Half-Yearly, Final, and Test exam weightages into a consolidated session GPA.</p>
+                <p className="text-xs text-slate-500">
+                  Combine Half-Yearly, Final, and Test exam weightages into a consolidated session GPA.
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -696,7 +1311,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                       addToast('error', 'Failed', err instanceof ApiError ? err.message : undefined);
                     }
                   }}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
                 >
                   Compute Weighted Summary
                 </button>
@@ -718,7 +1333,9 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   <tbody className="divide-y divide-slate-100">
                     {weightedResults.map((w) => (
                       <tr key={w.student_user_id}>
-                        <td className="px-3 py-2 font-medium text-slate-900">{w.student_name} ({w.student_code})</td>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          {w.student_name} ({w.student_code})
+                        </td>
                         <td className="px-3 py-2 text-right font-mono tabular-nums">{w.final_percentage}%</td>
                         <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold">{w.final_gpa.toFixed(2)}</td>
                         <td className="px-3 py-2 text-right font-mono font-semibold">{w.final_grade}</td>
@@ -733,249 +1350,67 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
         </div>
       )}
 
-      {view === 'promotions' && canAdminExam && (
-        <div className="space-y-5">
-          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-            <h2 className="text-base font-semibold text-slate-900">End-of-Session Promotion Processor</h2>
-            <div className="grid sm:grid-cols-5 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">From Session</label>
-                <select
-                  value={promoForm.fromSessionId ?? ''}
-                  onChange={(e) => setPromoForm({ ...promoForm, fromSessionId: e.target.value })}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                >
-                  <option value="">Select</option>
-                  {sessions.map((s) => (
-                    <option key={s.id} value={String(s.id)}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">To Session</label>
-                <select
-                  value={promoForm.toSessionId ?? ''}
-                  onChange={(e) => setPromoForm({ ...promoForm, toSessionId: e.target.value })}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                >
-                  <option value="">Select</option>
-                  {sessions.map((s) => (
-                    <option key={s.id} value={String(s.id)}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">From Class</label>
-                <select
-                  value={promoForm.fromClassId ?? ''}
-                  onChange={(e) => setPromoForm({ ...promoForm, fromClassId: e.target.value })}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                >
-                  <option value="">Select</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Promote To Class</label>
-                <select
-                  value={promoForm.toClassId ?? ''}
-                  onChange={(e) => setPromoForm({ ...promoForm, toClassId: e.target.value })}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                >
-                  <option value="">Select</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!promoForm.fromSessionId || !promoForm.fromClassId) return;
-                  try {
-                    const data = await apiFetch<{ candidates: typeof promoPreview }>(
-                      `/api/org/promotions/preview?fromSessionId=${promoForm.fromSessionId}&fromClassId=${promoForm.fromClassId}`
-                    );
-                    setPromoPreview(
-                      data.candidates.map((c) => ({
-                        ...c,
-                        decision: c.pass_fail === 'Fail' ? 'repeated' : 'promoted',
-                      }))
-                    );
-                  } catch (err) {
-                    addToast('error', 'Preview failed', err instanceof ApiError ? err.message : undefined);
-                  }
-                }}
-                className="px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
-              >
-                Load Eligible Students
-              </button>
-            </div>
-
-            {promoPreview.length > 0 && (
-              <div className="space-y-3 pt-2">
-                <div className="border border-slate-200 rounded-md overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600">
-                        <th className="px-3 py-2">Student</th>
-                        <th className="px-3 py-2">Latest Exam Outcome</th>
-                        <th className="px-3 py-2">Promotion Decision</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {promoPreview.map((st, idx) => (
-                        <tr key={st.student_user_id}>
-                          <td className="px-3 py-2 font-medium text-slate-900">
-                            {st.full_name} ({st.student_code})
-                          </td>
-                          <td className="px-3 py-2">
-                            {st.pass_fail ? `${st.pass_fail} · GPA ${Number(st.gpa ?? 0).toFixed(2)}` : 'No published exam'}
-                          </td>
-                          <td className="px-3 py-2">
-                            <select
-                              value={st.decision || 'promoted'}
-                              onChange={(e) => {
-                                const next = [...promoPreview];
-                                next[idx] = { ...st, decision: e.target.value };
-                                setPromoPreview(next);
-                              }}
-                              className="px-2 py-1 border border-slate-300 rounded bg-white"
-                            >
-                              <option value="promoted">Promote to Next Class</option>
-                              <option value="repeated">Repeat Current Class</option>
-                              <option value="graduated">Graduated / Completed</option>
-                            </select>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={async () => {
-                      setSaving(true);
-                      try {
-                        const res = await apiFetch<{ message: string }>('/api/org/promotions/execute', {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            fromSessionId: Number(promoForm.fromSessionId),
-                            toSessionId: Number(promoForm.toSessionId),
-                            fromClassId: Number(promoForm.fromClassId),
-                            toClassId: Number(promoForm.toClassId),
-                            decisions: promoPreview.map((p) => ({
-                              studentUserId: p.student_user_id,
-                              decision: p.decision,
-                            })),
-                          }),
-                        });
-                        addToast('success', 'Promotion executed', res.message);
-                        setPromoPreview([]);
-                        await loadBase();
-                      } catch (err) {
-                        addToast('error', 'Promotion failed', err instanceof ApiError ? err.message : undefined);
-                      } finally {
-                        setSaving(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
-                  >
-                    <ArrowRightLeft className="w-3.5 h-3.5" />
-                    <span>Execute Promotion Batch</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <DataTable
-            data={promoBatches}
-            keyExtractor={(b) => b.id}
-            columns={[
-              {
-                key: 'batch',
-                header: 'Transition',
-                render: (b) => (
-                  <div>
-                    <p className="font-medium text-slate-900">
-                      {b.from_class_name} → {b.to_class_name}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {b.from_session_name} → {b.to_session_name}
-                    </p>
-                  </div>
-                ),
-              },
-              {
-                key: 'counts',
-                header: 'Promoted / Repeated',
-                render: (b) => (
-                  <span className="font-mono tabular-nums text-xs text-slate-800">
-                    {b.total_promoted} promoted · {b.total_repeated} repeated
-                  </span>
-                ),
-              },
-              {
-                key: 'status',
-                header: 'Status',
-                render: (b) => <StatusText status={b.status} />,
-              },
-              {
-                key: 'actions',
-                header: 'Actions',
-                align: 'right',
-                render: (b) =>
-                  b.status === 'completed' ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await apiFetch(`/api/org/promotions/${b.id}/reverse`, {
-                            method: 'POST',
-                            body: JSON.stringify({ reason: 'Authorized reversal' }),
-                          });
-                          addToast('info', 'Batch reversed');
-                          await loadBase();
-                        } catch (err) {
-                          addToast('error', 'Reversal failed', err instanceof ApiError ? err.message : undefined);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Reverse</span>
-                    </button>
-                  ) : null,
-              },
-            ]}
-            emptyTitle="No promotion batches executed yet"
-          />
-        </div>
+      {/* VIEW 4: CLASS & SECTION TABULATION SHEET */}
+      {view === 'tabulation' && (
+        <ExamTabulationView
+          sessions={sessions}
+          classes={classes}
+          sections={sections}
+          exams={exams}
+        />
       )}
 
-      {/* Create Exam Modal */}
-      <Modal open={examModalOpen} onClose={() => setExamModalOpen(false)} title="Create Examination">
+      {/* VIEW 5: EXAM-RESULT BASED STUDENT PROMOTION */}
+      {view === 'promotions' && canAdminExam && (
+        <ExamPromotionView
+          sessions={sessions}
+          classes={classes}
+          sections={sections}
+          exams={exams}
+          onRefreshParent={loadBase}
+        />
+      )}
+
+      {/* Create / Edit Examination Modal */}
+      <Modal
+        open={examModalOpen}
+        onClose={() => setExamModalOpen(false)}
+        title={editingExamId ? 'Edit Examination Configuration' : 'Create Examination'}
+        maxWidth="lg"
+      >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             setSaving(true);
             try {
-              await apiFetch('/api/org/examinations', {
-                method: 'POST',
-                body: JSON.stringify({
-                  ...examForm,
-                  sessionId: Number(examForm.sessionId),
-                  classId: Number(examForm.classId),
-                  weightage: Number(examForm.weightage),
-                }),
-              });
-              addToast('success', 'Examination created');
+              const payload = {
+                sessionId: Number(examForm.sessionId),
+                classId: Number(examForm.classId),
+                sectionId: examForm.sectionId ? Number(examForm.sectionId) : null,
+                name: examForm.name,
+                category: examForm.category,
+                deliveryMode: examForm.deliveryMode,
+                onlineDurationMinutes: Number(examForm.onlineDurationMinutes || 45),
+                onlineInstructions: examForm.onlineInstructions,
+                isOnlinePublished: examForm.isOnlinePublished,
+                startDate: examForm.startDate,
+                endDate: examForm.endDate,
+                resultPublishDate: examForm.resultPublishDate,
+                weightage: Number(examForm.weightage || 100),
+              };
+              if (editingExamId) {
+                await apiFetch(`/api/org/examinations/${editingExamId}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify(payload),
+                });
+                addToast('success', 'Examination updated');
+              } else {
+                await apiFetch('/api/org/examinations', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                addToast('success', 'Examination created');
+              }
               setExamModalOpen(false);
               await loadBase();
             } catch (err) {
@@ -986,14 +1421,15 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
           }}
           className="space-y-4"
         >
-          <div className="grid sm:grid-cols-2 gap-3">
+          <div className="grid sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Session</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
               <select
                 required
+                disabled={Boolean(editingExamId)}
                 value={examForm.sessionId ?? ''}
                 onChange={(e) => setExamForm({ ...examForm, sessionId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100"
               >
                 {sessions.map((s) => (
                   <option key={s.id} value={String(s.id)}>{s.name}</option>
@@ -1004,18 +1440,33 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
               <select
                 required
+                disabled={Boolean(editingExamId)}
                 value={examForm.classId ?? ''}
-                onChange={(e) => setExamForm({ ...examForm, classId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                onChange={(e) => setExamForm({ ...examForm, classId: e.target.value, sectionId: '' })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100"
               >
                 {classes.map((c) => (
                   <option key={c.id} value={String(c.id)}>{c.name}</option>
                 ))}
               </select>
             </div>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-3">
             <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Section (Optional)</label>
+              <select
+                value={examForm.sectionId}
+                onChange={(e) => setExamForm({ ...examForm, sectionId: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="">All Sections</option>
+                {examModalSections.map((sec) => (
+                  <option key={sec.id} value={String(sec.id)}>{sec.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">Examination Name</label>
               <input
                 type="text"
@@ -1041,7 +1492,22 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+
+          <div className="grid sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Examination Mode</label>
+              <select
+                value={examForm.deliveryMode}
+                onChange={(e) =>
+                  setExamForm({ ...examForm, deliveryMode: e.target.value as 'offline' | 'online' | 'hybrid' })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="offline">Manual / Paper-Based</option>
+                <option value="online">Online Examination</option>
+                <option value="hybrid">Hybrid (Online + Manual)</option>
+              </select>
+            </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Start Date</label>
               <input
@@ -1065,37 +1531,96 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               <input
                 type="number"
                 required
+                min={1}
+                max={100}
                 value={examForm.weightage}
                 onChange={(e) => setExamForm({ ...examForm, weightage: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
               />
             </div>
           </div>
+
+          {(examForm.deliveryMode === 'online' || examForm.deliveryMode === 'hybrid') && (
+            <div className="bg-indigo-50/50 border border-indigo-200 rounded-lg p-3.5 space-y-3">
+              <div className="grid sm:grid-cols-2 gap-3 items-center">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Online Duration (Minutes)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={300}
+                    value={examForm.onlineDurationMinutes}
+                    onChange={(e) => setExamForm({ ...examForm, onlineDurationMinutes: e.target.value })}
+                    className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md bg-white tabular-nums"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-800 pt-4 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={examForm.isOnlinePublished}
+                    onChange={(e) => setExamForm({ ...examForm, isOnlinePublished: e.target.checked })}
+                    className="w-4 h-4 rounded"
+                  />
+                  <span>Publish Online Exam Portal for Students</span>
+                </label>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Instructions for Students</label>
+                <input
+                  type="text"
+                  placeholder="Read every question carefully before submitting..."
+                  value={examForm.onlineInstructions}
+                  onChange={(e) => setExamForm({ ...examForm, onlineInstructions: e.target.value })}
+                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+                />
+              </div>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setExamModalOpen(false)} className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md">
+            <button
+              type="button"
+              onClick={() => setExamModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
+            >
               Cancel
             </button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md">
-              Create Exam
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+            >
+              {editingExamId ? 'Save Changes' : 'Create Exam'}
             </button>
           </div>
         </form>
       </Modal>
 
       {/* Configure Exam Subject Modal */}
-      <Modal open={Boolean(examSubjTarget)} onClose={() => setExamSubjTarget(null)} title={`Configure Subject: ${examSubjTarget?.name || ''}`} maxWidth="sm">
+      <Modal
+        open={Boolean(examSubjTarget)}
+        onClose={() => setExamSubjTarget(null)}
+        title={`Configure Subject: ${examSubjTarget?.name || ''}`}
+        maxWidth="sm"
+      >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             if (!examSubjTarget) return;
             setSaving(true);
             try {
+              const theoryVal = Number(examSubjForm.theoryFullMarks || 0);
+              const pracVal = Number(examSubjForm.practicalFullMarks || 0);
+              const fullMarks = examSubjForm.hasPractical ? theoryVal + pracVal : Number(examSubjForm.fullMarks);
               await apiFetch(`/api/org/examinations/${examSubjTarget.id}/subjects`, {
                 method: 'POST',
                 body: JSON.stringify({
                   subjectId: Number(examSubjForm.subjectId),
-                  fullMarks: Number(examSubjForm.fullMarks),
+                  fullMarks,
                   passMarks: Number(examSubjForm.passMarks),
+                  hasPractical: examSubjForm.hasPractical,
+                  theoryFullMarks: examSubjForm.hasPractical ? theoryVal : fullMarks,
+                  practicalFullMarks: examSubjForm.hasPractical ? pracVal : 0,
                   examDate: examSubjForm.examDate,
                 }),
               });
@@ -1119,45 +1644,379 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
               {subjects.map((s) => (
-                <option key={s.id} value={String(s.id)}>{s.name} ({s.code})</option>
+                <option key={s.id} value={String(s.id)}>
+                  {s.name} ({s.code})
+                </option>
               ))}
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks</label>
-              <input
-                type="number"
-                required
-                value={examSubjForm.fullMarks}
-                onChange={(e) => setExamSubjForm({ ...examSubjForm, fullMarks: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={examSubjForm.hasPractical}
+              onChange={(e) => setExamSubjForm({ ...examSubjForm, hasPractical: e.target.checked })}
+              className="w-4 h-4 rounded"
+            />
+            <span>Split Marks into Theory + Practical / Additional</span>
+          </label>
+
+          {examSubjForm.hasPractical ? (
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Theory Full</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={examSubjForm.theoryFullMarks}
+                  onChange={(e) => setExamSubjForm({ ...examSubjForm, theoryFullMarks: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Practical Full</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={examSubjForm.practicalFullMarks}
+                  onChange={(e) => setExamSubjForm({ ...examSubjForm, practicalFullMarks: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Pass Marks</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={examSubjForm.passMarks}
+                  onChange={(e) => setExamSubjForm({ ...examSubjForm, passMarks: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Pass Marks</label>
-              <input
-                type="number"
-                required
-                value={examSubjForm.passMarks}
-                onChange={(e) => setExamSubjForm({ ...examSubjForm, passMarks: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={examSubjForm.fullMarks}
+                  onChange={(e) => setExamSubjForm({ ...examSubjForm, fullMarks: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Pass Marks</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={examSubjForm.passMarks}
+                  onChange={(e) => setExamSubjForm({ ...examSubjForm, passMarks: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
             </div>
-          </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setExamSubjTarget(null)} className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md">
+            <button
+              type="button"
+              onClick={() => setExamSubjTarget(null)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
+            >
               Cancel
             </button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md">
+            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md cursor-pointer">
               Save Subject
             </button>
           </div>
         </form>
       </Modal>
 
+      {/* Promotion Eligibility Rules Modal */}
+      <Modal
+        open={rulesModalOpen}
+        onClose={() => setRulesModalOpen(false)}
+        title="Exam Promotion Eligibility Rules"
+        description="Configure institution-wide automatic eligibility checks used during exam-based student promotion."
+        maxWidth="sm"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSaving(true);
+            try {
+              await apiFetch('/api/org/settings', {
+                method: 'PATCH',
+                body: JSON.stringify({ promotionRules: rulesDraft }),
+              });
+              addToast('success', 'Promotion rules saved');
+              setRulesModalOpen(false);
+              await loadBase();
+            } catch (err) {
+              addToast('error', 'Failed to save rules', err instanceof ApiError ? err.message : undefined);
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Minimum GPA (5.0)</label>
+              <input
+                type="number"
+                step="0.1"
+                min={0}
+                max={5}
+                value={rulesDraft.minGpa}
+                onChange={(e) => setRulesDraft({ ...rulesDraft, minGpa: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Minimum Percentage %</label>
+              <input
+                type="number"
+                step="1"
+                min={0}
+                max={100}
+                value={rulesDraft.minPercentage}
+                onChange={(e) => setRulesDraft({ ...rulesDraft, minPercentage: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rulesDraft.allowWithFailedSubjects}
+              onChange={(e) => setRulesDraft({ ...rulesDraft, allowWithFailedSubjects: e.target.checked })}
+              className="w-4 h-4 rounded"
+            />
+            <span>Allow conditional promotion with failed subjects</span>
+          </label>
+
+          {rulesDraft.allowWithFailedSubjects && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Maximum Allowed Failed Subjects</label>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                value={rulesDraft.maxFailedSubjects}
+                onChange={(e) => setRulesDraft({ ...rulesDraft, maxFailedSubjects: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+              />
+            </div>
+          )}
+
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rulesDraft.requirePublishedExam}
+              onChange={(e) => setRulesDraft({ ...rulesDraft, requirePublishedExam: e.target.checked })}
+              className="w-4 h-4 rounded"
+            />
+            <span>Require examination results to be published before promotion</span>
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setRulesModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md cursor-pointer">
+              Save Rules
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Online Question Bank & Subjective Grading Modal */}
+      <OnlineExamManagerModal
+        exam={onlineExamTarget}
+        onClose={() => setOnlineExamTarget(null)}
+        onUpdated={loadBase}
+      />
+
+      {/* Individual Student Report Card Modal */}
+      <Modal
+        open={Boolean(reportCardTarget)}
+        onClose={() => setReportCardTarget(null)}
+        title="Student Report Card / Academic Marksheet"
+        maxWidth="lg"
+      >
+        {reportCardTarget && (
+          <div className="space-y-4">
+            <div className="flex justify-end gap-2 no-print">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print Report Card</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadStudentMarksheetPdf({
+                    organization,
+                    student: {
+                      full_name: reportCardTarget.student_name,
+                      student_code: reportCardTarget.student_code,
+                      admission_number: reportCardTarget.admission_number,
+                      roll_number: reportCardTarget.roll_number,
+                    },
+                    result: reportCardTarget,
+                    enableMeritRank,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download PDF</span>
+              </button>
+            </div>
+
+            <div id="print-report-root" className="border border-slate-200 rounded-lg p-5 space-y-4 bg-white">
+              <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">{organization?.name || 'Academic Institution'}</h2>
+                  <p className="text-xs text-slate-500">{organization?.address || organization?.email}</p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs font-bold uppercase tracking-wide text-blue-700">Official Marksheet</p>
+                  <p className="text-sm font-semibold text-slate-900">{reportCardTarget.examination_name}</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
+                <div>
+                  <span className="text-slate-500">Student Name: </span>
+                  <span className="font-semibold text-slate-900">{reportCardTarget.student_name}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Student ID: </span>
+                  <span className="font-mono font-semibold text-slate-900">{reportCardTarget.student_code}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Roll No: </span>
+                  <span className="font-mono font-semibold text-slate-900">{reportCardTarget.roll_number || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Session: </span>
+                  <span className="font-medium text-slate-900">{reportCardTarget.session_name}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Class / Section: </span>
+                  <span className="font-medium text-slate-900">
+                    {reportCardTarget.class_name}
+                    {reportCardTarget.section_name ? ` (${reportCardTarget.section_name})` : ''}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Status: </span>
+                  <StatusText status={reportCardTarget.pass_fail} />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-slate-200 rounded-md">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="px-3 py-2">Subject</th>
+                      <th className="px-3 py-2 text-right">Full</th>
+                      <th className="px-3 py-2 text-right">Pass</th>
+                      <th className="px-3 py-2 text-right">Obtained</th>
+                      <th className="px-3 py-2 text-center">Grade</th>
+                      <th className="px-3 py-2 text-right">GPA</th>
+                      <th className="px-3 py-2 text-center">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(reportCardTarget.subject_marks || []).map((sm) => (
+                      <tr key={sm.subject_id}>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          {sm.subject_name}{' '}
+                          <span className="font-mono text-slate-400">({sm.subject_code})</span>
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.full_marks}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.pass_marks}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold">
+                          {sm.obtained_marks}
+                          {Boolean(sm.has_practical) && (
+                            <span className="block text-[10px] text-slate-400 font-normal">
+                              Th {sm.theory_marks ?? 0} + Pr {sm.practical_marks ?? 0}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-center font-mono font-semibold">{sm.subject_grade || '—'}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums">
+                          {sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <StatusText status={sm.subject_pass_fail || 'Pass'} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                  <p className="text-slate-500">Total Marks</p>
+                  <p className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                    {reportCardTarget.total_obtained} / {reportCardTarget.total_full}
+                  </p>
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                  <p className="text-slate-500">Percentage</p>
+                  <p className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                    {Number(reportCardTarget.percentage).toFixed(2)}%
+                  </p>
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                  <p className="text-slate-500">GPA (5.0)</p>
+                  <p className="font-mono font-bold text-blue-700 tabular-nums mt-0.5">
+                    {Number(reportCardTarget.gpa).toFixed(2)}
+                  </p>
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                  <p className="text-slate-500">Grade</p>
+                  <p className="font-mono font-bold text-slate-900 mt-0.5">{reportCardTarget.grade}</p>
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                  <p className="text-slate-500">Merit Rank</p>
+                  <p className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                    {enableMeritRank && reportCardTarget.merit_rank ? `#${reportCardTarget.merit_rank}` : '—'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       {/* Post-Publication Result Revision Modal */}
-      <Modal open={reviseModalOpen} onClose={() => setReviseModalOpen(false)} title="Authorized Result Revision" maxWidth="sm">
+      <Modal
+        open={reviseModalOpen}
+        onClose={() => setReviseModalOpen(false)}
+        title="Authorized Result Revision"
+        maxWidth="sm"
+      >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -1193,7 +2052,9 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
               {exams.map((ex) => (
-                <option key={ex.id} value={String(ex.id)}>{ex.name} ({ex.class_name})</option>
+                <option key={ex.id} value={String(ex.id)}>
+                  {ex.name} ({ex.class_name})
+                </option>
               ))}
             </select>
           </div>
@@ -1254,30 +2115,56 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setReviseModalOpen(false)} className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md">
+            <button
+              type="button"
+              onClick={() => setReviseModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
+            >
               Cancel
             </button>
-            <button type="submit" disabled={saving} className="inline-flex items-center gap-1 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md">
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md cursor-pointer"
+            >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Save &amp; Log Revision</span>
             </button>
           </div>
         </form>
       </Modal>
+
+      {/* Bulk CSV Marks Import Modal */}
       <BulkImportModal
         open={bulkMarksOpen}
         onClose={() => setBulkMarksOpen(false)}
         title="Bulk Import Subject Marks"
-        description={`Upload CSV marks for the selected examination & subject (Max ${marksFull}). Match students by student_code or email.`}
+        description={`Upload CSV marks for the selected examination & subject (Max ${marksSubjectMeta.full_marks}). Match students by student_code or email.`}
         endpoint="/api/org/bulk/import-marks"
         templateFilename={`marks-template-${marksExamId}-${marksSubjectId}.csv`}
-        templateHeaders={['student_code', 'full_name', 'roll_number', 'obtained_marks']}
-        sampleRow={[
-          marksSheet[0]?.student_code || 'STU-2026-0001',
-          marksSheet[0]?.full_name || 'Sample Student',
-          marksSheet[0]?.roll_number || '1',
-          String(Math.min(marksFull, 85)),
-        ]}
+        templateHeaders={
+          marksSubjectMeta.has_practical
+            ? ['student_code', 'full_name', 'roll_number', 'theory_marks', 'practical_marks', 'remarks']
+            : ['student_code', 'full_name', 'roll_number', 'obtained_marks', 'remarks']
+        }
+        sampleRow={
+          marksSubjectMeta.has_practical
+            ? [
+                marksSheet[0]?.student_code || 'STU-2026-0001',
+                marksSheet[0]?.full_name || 'Sample Student',
+                marksSheet[0]?.roll_number || '1',
+                String(Math.min(marksSubjectMeta.theory_full_marks, 60)),
+                String(Math.min(marksSubjectMeta.practical_full_marks, 25)),
+                'Good performance',
+              ]
+            : [
+                marksSheet[0]?.student_code || 'STU-2026-0001',
+                marksSheet[0]?.full_name || 'Sample Student',
+                marksSheet[0]?.roll_number || '1',
+                String(Math.min(marksSubjectMeta.full_marks, 85)),
+                'Good performance',
+              ]
+        }
         extraPayload={{
           examinationId: Number(marksExamId),
           subjectId: Number(marksSubjectId),
@@ -1291,7 +2178,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 key={st}
                 type="button"
                 onClick={() => setBulkMarksAction(st)}
-                className={`px-3 py-1 text-xs font-medium rounded border capitalize ${
+                className={`px-3 py-1 text-xs font-medium rounded border capitalize cursor-pointer ${
                   bulkMarksAction === st
                     ? 'bg-blue-700 text-white border-blue-700'
                     : 'bg-white text-slate-700 border-slate-300'

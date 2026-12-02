@@ -110,6 +110,22 @@ export const DEFAULT_FIELD_PERMISSIONS = {
   accountantViewStudentAddress: false,
 };
 
+export const DEFAULT_PROMOTION_RULES = {
+  minGpa: 1.0,
+  minPercentage: 33,
+  allowWithFailedSubjects: false,
+  maxFailedSubjects: 0,
+  requirePublishedExam: true,
+};
+
+export const DEFAULT_PROMOTION_RULES = {
+  minGpa: 1.0,
+  minPercentage: 33,
+  allowWithFailedSubjects: false,
+  maxFailedSubjects: 0,
+  requirePublishedExam: false,
+};
+
 async function ensureColumns(table: string, columns: Array<[string, string]>): Promise<void> {
   const cols = await queryAll<{ name: string }>(`PRAGMA table_info(${table})`);
   if (cols.length === 0) return;
@@ -214,7 +230,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v7_2026_12_01';
+const SCHEMA_VERSION = 'v9_2026_12_02';
 
 let initPromise: Promise<void> | null = null;
 
@@ -337,6 +353,7 @@ export async function initializeDatabase(): Promise<void> {
         allow_online_payments INTEGER NOT NULL DEFAULT 1,
         allow_bank_transfers INTEGER NOT NULL DEFAULT 1,
         finance_notes TEXT DEFAULT '',
+        promotion_rules_json TEXT DEFAULT '{}',
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -420,12 +437,24 @@ export async function initializeDatabase(): Promise<void> {
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
         class_id INTEGER REFERENCES classes(id) ON DELETE SET NULL,
         section_id INTEGER REFERENCES sections(id) ON DELETE SET NULL,
+        session_id INTEGER REFERENCES academic_sessions(id) ON DELETE SET NULL,
         student_code TEXT NOT NULL DEFAULT '',
         admission_number TEXT NOT NULL DEFAULT '',
         roll_number TEXT NOT NULL DEFAULT '',
+        full_name_en TEXT DEFAULT '',
+        admission_date TEXT DEFAULT '',
+        admission_status TEXT NOT NULL DEFAULT 'approved',
+        academic_status TEXT NOT NULL DEFAULT 'active',
+        group_name TEXT DEFAULT '',
+        shift_name TEXT DEFAULT '',
+        photo_url TEXT DEFAULT '',
+        documents_json TEXT DEFAULT '[]',
+        is_archived INTEGER NOT NULL DEFAULT 0,
         date_of_birth TEXT DEFAULT '',
         gender TEXT DEFAULT '',
         blood_group TEXT DEFAULT '',
+        religion TEXT DEFAULT '',
+        nationality TEXT DEFAULT 'Bangladeshi',
         birth_reg_no TEXT DEFAULT '',
         father_name TEXT DEFAULT '',
         father_mobile TEXT DEFAULT '',
@@ -435,10 +464,16 @@ export async function initializeDatabase(): Promise<void> {
         guardian_phone TEXT NOT NULL DEFAULT '',
         guardian_email TEXT DEFAULT '',
         guardian_relation TEXT DEFAULT 'Father',
+        guardian_address TEXT DEFAULT '',
         present_address TEXT DEFAULT '',
         permanent_address TEXT DEFAULT '',
+        district TEXT DEFAULT '',
+        upazila TEXT DEFAULT '',
+        village_area TEXT DEFAULT '',
         emergency_contact TEXT DEFAULT '',
         previous_institution TEXT DEFAULT '',
+        notes TEXT DEFAULT '',
+        remarks TEXT DEFAULT '',
         enrollment_date TEXT NOT NULL DEFAULT (date('now'))
       );
 
@@ -472,11 +507,17 @@ export async function initializeDatabase(): Promise<void> {
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
         session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
         class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        section_id INTEGER REFERENCES sections(id) ON DELETE SET NULL,
         name TEXT NOT NULL,
         category TEXT NOT NULL DEFAULT 'final',
+        delivery_mode TEXT NOT NULL DEFAULT 'offline' CHECK (delivery_mode IN ('offline', 'online', 'hybrid')),
+        online_duration_minutes INTEGER NOT NULL DEFAULT 60,
+        online_instructions TEXT DEFAULT '',
+        is_online_published INTEGER NOT NULL DEFAULT 0,
         start_date TEXT DEFAULT '',
         end_date TEXT DEFAULT '',
         result_publish_date TEXT DEFAULT '',
+        published_at TEXT DEFAULT NULL,
         weightage REAL NOT NULL DEFAULT 100,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
         approval_status TEXT NOT NULL DEFAULT 'draft' CHECK (approval_status IN ('draft', 'submitted', 'reviewed', 'approved', 'published')),
@@ -490,6 +531,9 @@ export async function initializeDatabase(): Promise<void> {
         subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
         full_marks REAL NOT NULL DEFAULT 100,
         pass_marks REAL NOT NULL DEFAULT 33,
+        theory_full_marks REAL DEFAULT NULL,
+        practical_full_marks REAL NOT NULL DEFAULT 0,
+        has_practical INTEGER NOT NULL DEFAULT 0,
         exam_date TEXT DEFAULT '',
         UNIQUE (examination_id, subject_id)
       );
@@ -501,10 +545,59 @@ export async function initializeDatabase(): Promise<void> {
         subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
         student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         obtained_marks REAL NOT NULL DEFAULT 0,
+        theory_marks REAL DEFAULT NULL,
+        practical_marks REAL NOT NULL DEFAULT 0,
+        source_type TEXT NOT NULL DEFAULT 'manual' CHECK (source_type IN ('manual', 'online', 'csv')),
+        remarks TEXT DEFAULT '',
         status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'submitted', 'reviewed', 'approved', 'published')),
         entered_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        reviewed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        approved_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         updated_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (examination_id, subject_id, student_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS online_exam_questions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        examination_id INTEGER NOT NULL REFERENCES examinations(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        question_text TEXT NOT NULL,
+        question_type TEXT NOT NULL DEFAULT 'mcq' CHECK (question_type IN ('mcq', 'true_false', 'short_answer')),
+        options_json TEXT NOT NULL DEFAULT '[]',
+        correct_option TEXT DEFAULT '',
+        marks REAL NOT NULL DEFAULT 1,
+        display_order INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS online_exam_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        examination_id INTEGER NOT NULL REFERENCES examinations(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        started_at TEXT NOT NULL DEFAULT (datetime('now')),
+        submitted_at TEXT DEFAULT NULL,
+        auto_score REAL NOT NULL DEFAULT 0,
+        manual_score REAL NOT NULL DEFAULT 0,
+        total_score REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'submitted', 'graded', 'transferred')),
+        transferred_to_marks_at TEXT DEFAULT NULL,
+        graded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        UNIQUE (examination_id, subject_id, student_user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS online_exam_answers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        attempt_id INTEGER NOT NULL REFERENCES online_exam_attempts(id) ON DELETE CASCADE,
+        question_id INTEGER NOT NULL REFERENCES online_exam_questions(id) ON DELETE CASCADE,
+        selected_option TEXT DEFAULT '',
+        answer_text TEXT DEFAULT '',
+        is_correct INTEGER DEFAULT NULL,
+        awarded_marks REAL NOT NULL DEFAULT 0,
+        UNIQUE (attempt_id, question_id)
       );
 
       CREATE TABLE IF NOT EXISTS results (
@@ -512,12 +605,16 @@ export async function initializeDatabase(): Promise<void> {
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
         examination_id INTEGER NOT NULL REFERENCES examinations(id) ON DELETE CASCADE,
         student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        section_id INTEGER REFERENCES sections(id) ON DELETE SET NULL,
+        roll_number_snapshot TEXT DEFAULT '',
         total_obtained REAL NOT NULL DEFAULT 0,
         total_full REAL NOT NULL DEFAULT 0,
         percentage REAL NOT NULL DEFAULT 0,
         gpa REAL NOT NULL DEFAULT 0,
         grade TEXT NOT NULL DEFAULT 'F',
         pass_fail TEXT NOT NULL DEFAULT 'Fail',
+        failed_subject_count INTEGER NOT NULL DEFAULT 0,
+        total_subjects INTEGER NOT NULL DEFAULT 0,
         merit_rank INTEGER DEFAULT NULL,
         status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'published')),
         published_at TEXT DEFAULT NULL,
@@ -544,6 +641,8 @@ export async function initializeDatabase(): Promise<void> {
         to_session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
         from_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
         to_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+        examination_id INTEGER REFERENCES examinations(id) ON DELETE SET NULL,
+        batch_notes TEXT DEFAULT '',
         processed_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         total_promoted INTEGER NOT NULL DEFAULT 0,
         total_repeated INTEGER NOT NULL DEFAULT 0,
@@ -556,9 +655,23 @@ export async function initializeDatabase(): Promise<void> {
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
         batch_id INTEGER NOT NULL REFERENCES promotion_batches(id) ON DELETE CASCADE,
         student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        from_session_id INTEGER DEFAULT NULL,
+        to_session_id INTEGER DEFAULT NULL,
         from_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
         to_class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+        from_section_id INTEGER DEFAULT NULL,
+        to_section_id INTEGER DEFAULT NULL,
+        to_roll_number TEXT DEFAULT '',
+        examination_id INTEGER DEFAULT NULL,
+        total_obtained REAL DEFAULT NULL,
+        percentage REAL DEFAULT NULL,
+        gpa REAL DEFAULT NULL,
+        grade TEXT DEFAULT '',
+        pass_fail TEXT DEFAULT '',
         decision TEXT NOT NULL DEFAULT 'promoted',
+        is_override INTEGER NOT NULL DEFAULT 0,
+        override_reason TEXT DEFAULT '',
+        processed_by_user_id INTEGER DEFAULT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -868,6 +981,7 @@ export async function initializeDatabase(): Promise<void> {
         ['allow_bank_transfers', 'INTEGER NOT NULL DEFAULT 1'],
         ['finance_notes', "TEXT DEFAULT ''"],
         ['student_config_json', "TEXT DEFAULT '{}'"],
+        ['promotion_rules_json', "TEXT DEFAULT '{}'"],
       ]),
       ensureColumns('payment_gateway_configs', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
@@ -953,6 +1067,18 @@ export async function initializeDatabase(): Promise<void> {
         ['permanent_address', "TEXT DEFAULT ''"],
         ['emergency_contact', "TEXT DEFAULT ''"],
         ['previous_institution', "TEXT DEFAULT ''"],
+        ['full_name_en', "TEXT DEFAULT ''"],
+        ['religion', "TEXT DEFAULT ''"],
+        ['nationality', "TEXT DEFAULT 'Bangladeshi'"],
+        ['academic_status', "TEXT NOT NULL DEFAULT 'active'"],
+        ['group_name', "TEXT DEFAULT ''"],
+        ['shift_name', "TEXT DEFAULT ''"],
+        ['guardian_address', "TEXT DEFAULT ''"],
+        ['district', "TEXT DEFAULT ''"],
+        ['upazila', "TEXT DEFAULT ''"],
+        ['village_area', "TEXT DEFAULT ''"],
+        ['notes', "TEXT DEFAULT ''"],
+        ['remarks', "TEXT DEFAULT ''"],
       ]),
       ensureColumns('student_enrollments', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
@@ -961,6 +1087,51 @@ export async function initializeDatabase(): Promise<void> {
       ensureColumns('examinations', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
         ['session_id', 'INTEGER DEFAULT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE'],
+        ['section_id', 'INTEGER DEFAULT NULL'],
+        ['delivery_mode', "TEXT NOT NULL DEFAULT 'offline'"],
+        ['online_duration_minutes', 'INTEGER NOT NULL DEFAULT 60'],
+        ['online_instructions', "TEXT DEFAULT ''"],
+        ['is_online_published', 'INTEGER NOT NULL DEFAULT 0'],
+        ['published_at', 'TEXT DEFAULT NULL'],
+      ]),
+      ensureColumns('examination_subjects', [
+        ['theory_full_marks', 'REAL DEFAULT NULL'],
+        ['practical_full_marks', 'REAL NOT NULL DEFAULT 0'],
+        ['has_practical', 'INTEGER NOT NULL DEFAULT 0'],
+      ]),
+      ensureColumns('marks', [
+        ['theory_marks', 'REAL DEFAULT NULL'],
+        ['practical_marks', 'REAL NOT NULL DEFAULT 0'],
+        ['source_type', "TEXT NOT NULL DEFAULT 'manual'"],
+        ['remarks', "TEXT DEFAULT ''"],
+        ['reviewed_by_user_id', 'INTEGER DEFAULT NULL'],
+        ['approved_by_user_id', 'INTEGER DEFAULT NULL'],
+      ]),
+      ensureColumns('results', [
+        ['section_id', 'INTEGER DEFAULT NULL'],
+        ['roll_number_snapshot', "TEXT DEFAULT ''"],
+        ['failed_subject_count', 'INTEGER NOT NULL DEFAULT 0'],
+        ['total_subjects', 'INTEGER NOT NULL DEFAULT 0'],
+      ]),
+      ensureColumns('promotion_batches', [
+        ['examination_id', 'INTEGER DEFAULT NULL'],
+        ['batch_notes', "TEXT DEFAULT ''"],
+      ]),
+      ensureColumns('promotion_records', [
+        ['from_session_id', 'INTEGER DEFAULT NULL'],
+        ['to_session_id', 'INTEGER DEFAULT NULL'],
+        ['from_section_id', 'INTEGER DEFAULT NULL'],
+        ['to_section_id', 'INTEGER DEFAULT NULL'],
+        ['to_roll_number', "TEXT DEFAULT ''"],
+        ['examination_id', 'INTEGER DEFAULT NULL'],
+        ['total_obtained', 'REAL DEFAULT NULL'],
+        ['percentage', 'REAL DEFAULT NULL'],
+        ['gpa', 'REAL DEFAULT NULL'],
+        ['grade', "TEXT DEFAULT ''"],
+        ['pass_fail', "TEXT DEFAULT ''"],
+        ['is_override', 'INTEGER NOT NULL DEFAULT 0'],
+        ['override_reason', "TEXT DEFAULT ''"],
+        ['processed_by_user_id', 'INTEGER DEFAULT NULL'],
       ]),
       ensureColumns('student_fee_dues', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
@@ -1074,6 +1245,11 @@ export async function initializeDatabase(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_student_profiles_code ON student_profiles(student_code);
       CREATE INDEX IF NOT EXISTS idx_enrollments_org_session ON student_enrollments(organization_id, session_id);
       CREATE INDEX IF NOT EXISTS idx_exams_org_session ON examinations(organization_id, session_id);
+      CREATE INDEX IF NOT EXISTS idx_marks_exam_subj ON marks(examination_id, subject_id);
+      CREATE INDEX IF NOT EXISTS idx_results_exam_student ON results(examination_id, student_user_id);
+      CREATE INDEX IF NOT EXISTS idx_online_questions_exam_subj ON online_exam_questions(examination_id, subject_id);
+      CREATE INDEX IF NOT EXISTS idx_online_attempts_exam_stu ON online_exam_attempts(examination_id, student_user_id);
+      CREATE INDEX IF NOT EXISTS idx_promo_records_student ON promotion_records(organization_id, student_user_id);
       CREATE INDEX IF NOT EXISTS idx_dues_org_student ON student_fee_dues(organization_id, student_user_id);
       CREATE INDEX IF NOT EXISTS idx_txns_org_student ON payment_transactions(organization_id, student_user_id);
       CREATE INDEX IF NOT EXISTS idx_bank_accounts_org ON bank_accounts(organization_id);
@@ -1258,12 +1434,13 @@ async function backfillLegacyPaymentsAndHeads(): Promise<void> {
 
 export async function ensureInstitutionDefaults(organizationId: number, executor?: SqlExecutor): Promise<void> {
   await execSql(
-    `INSERT OR IGNORE INTO institution_settings (organization_id, grading_scale_json, passing_percentage, enable_merit_rank, field_permissions_json)
-     VALUES (?, ?, 33, 1, ?)`,
+    `INSERT OR IGNORE INTO institution_settings (organization_id, grading_scale_json, passing_percentage, enable_merit_rank, field_permissions_json, promotion_rules_json)
+     VALUES (?, ?, 33, 1, ?, ?)`,
     [
       organizationId,
       JSON.stringify(DEFAULT_GRADING_SCALE),
       JSON.stringify(DEFAULT_FIELD_PERMISSIONS),
+      JSON.stringify(DEFAULT_PROMOTION_RULES),
     ],
     executor
   );

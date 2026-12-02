@@ -11,10 +11,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useUiConfig } from '../../context/ThemeUiContext.tsx';
+import { getContrastingTextColor } from '../../lib/uiRegistry.ts';
 
 export interface NavSubItem {
   id: string;
   label: string;
+  icon?: React.ComponentType<{ className?: string }>;
 }
 
 export interface NavItem {
@@ -22,6 +24,7 @@ export interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   children?: NavSubItem[];
+  featured?: boolean;
 }
 
 interface DashboardLayoutProps {
@@ -65,21 +68,36 @@ export function DashboardLayout({
   const { isThemedScope, themedStyleVars, logoUrl, brandColor, t } = useUiConfig();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => {
+    const initial: Record<string, boolean> = {};
+    navItems.forEach((item) => {
+      if (item.featured && item.children && item.children.length > 0) {
+        initial[item.id] = true;
+      }
+    });
+    return initial;
+  });
 
   useEffect(() => {
     setLogoFailed(false);
   }, [logoUrl]);
 
   useEffect(() => {
-    const parentGroup = navItems.find((item) =>
-      item.children?.some((child) => child.id === activeTab)
-    );
-    if (parentGroup) {
-      setExpandedGroups((prev) =>
-        prev[parentGroup.id] ? prev : { ...prev, [parentGroup.id]: true }
-      );
-    }
+    setExpandedGroups((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const item of navItems) {
+        if (item.featured && item.children?.length && next[item.id] === undefined) {
+          next[item.id] = true;
+          changed = true;
+        }
+        if (item.children?.some((child) => child.id === activeTab) && !next[item.id]) {
+          next[item.id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, [activeTab, navItems]);
 
   const isInstituteUser = Boolean(user && user.primaryRole !== 'super_admin');
@@ -126,7 +144,11 @@ export function DashboardLayout({
         ) : (
           <div
             className="w-7 h-7 rounded-md bg-blue-700 text-white flex items-center justify-center shrink-0"
-            style={isInstituteUser && brandColor ? { backgroundColor: brandColor } : undefined}
+            style={
+              brandColor
+                ? { backgroundColor: brandColor, color: getContrastingTextColor(brandColor) }
+                : undefined
+            }
           >
             <GraduationCap className="w-4 h-4" />
           </div>
@@ -159,7 +181,66 @@ export function DashboardLayout({
 
           if (children && children.length > 0) {
             const hasActiveChild = children.some((c) => c.id === activeTab);
-            const isOpen = Boolean(expandedGroups[item.id] ?? hasActiveChild);
+            const isOpen = Boolean(expandedGroups[item.id] ?? (item.featured || hasActiveChild));
+
+            if (item.featured) {
+              return (
+                <div
+                  key={item.id}
+                  className="my-2.5 rounded-lg border border-blue-200/80 bg-blue-50/40 p-2 space-y-1.5"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => handleGroupToggle(item)}
+                    className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2.5 text-[15px] rounded-md transition-colors cursor-pointer ${
+                      hasActiveChild
+                        ? 'bg-blue-50 text-blue-800 font-bold ui-sidebar-item-active'
+                        : 'text-slate-800 hover:bg-slate-100 font-semibold ui-sidebar-item'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon className={`w-5 h-5 shrink-0 ${hasActiveChild ? 'text-blue-700' : 'text-blue-700'}`} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {isOpen ? (
+                      <ChevronDown className="w-4 h-4 shrink-0 text-slate-500" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-500" />
+                    )}
+                  </button>
+
+                  {isOpen && (
+                    <div className="space-y-1.5 pt-1">
+                      {children.map((child) => {
+                        const childActive = activeTab === child.id;
+                        const ChildIcon = child.icon;
+                        return (
+                          <button
+                            key={child.id}
+                            type="button"
+                            onClick={() => handleNavClick(child.id)}
+                            className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 text-[14px] rounded-md transition-colors cursor-pointer ${
+                              childActive
+                                ? 'bg-blue-50 text-blue-800 font-semibold border border-blue-200 shadow-xs ui-sidebar-item-active'
+                                : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
+                            }`}
+                          >
+                            {ChildIcon && (
+                              <ChildIcon
+                                className={`w-5 h-5 shrink-0 ${childActive ? 'text-blue-700' : 'text-slate-500'}`}
+                              />
+                            )}
+                            <span className="truncate">{child.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             return (
               <div key={item.id} className="space-y-0.5">
                 <button
@@ -187,6 +268,7 @@ export function DashboardLayout({
                   <div className="pl-6 pr-1 py-0.5 space-y-0.5 border-l border-slate-200 ml-4">
                     {children.map((child) => {
                       const childActive = activeTab === child.id;
+                      const ChildIcon = child.icon;
                       return (
                         <button
                           key={child.id}
@@ -198,6 +280,7 @@ export function DashboardLayout({
                               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
                           }`}
                         >
+                          {ChildIcon && <ChildIcon className="w-3.5 h-3.5 shrink-0" />}
                           <span className="truncate">{child.label}</span>
                         </button>
                       );

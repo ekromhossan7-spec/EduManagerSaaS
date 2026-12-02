@@ -45,15 +45,175 @@ export const DEFAULT_UI_THEME: Required<UiThemeConfig> = {
   borderRadius: 'standard',
 };
 
-export const BRAND_COLOR_PRESETS: Array<{ name: string; hex: string }> = [
-  { name: 'Royal Blue', hex: '#1d4ed8' },
-  { name: 'Deep Teal', hex: '#0f766e' },
-  { name: 'Forest Emerald', hex: '#047857' },
-  { name: 'Imperial Indigo', hex: '#4338ca' },
-  { name: 'Crimson Maroon', hex: '#b91c1c' },
-  { name: 'Amber Ochre', hex: '#b45309' },
-  { name: 'Plum Violet', hex: '#7e22ce' },
-  { name: 'Charcoal Slate', hex: '#334155' },
+export type BrandShadeKey = 'light' | 'standard' | 'dark';
+
+export interface BrandColorShade {
+  key: BrandShadeKey;
+  label: string;
+  hex: string;
+}
+
+export interface BrandColorFamily {
+  id: string;
+  name: string;
+  description: string;
+  shades: [BrandColorShade, BrandColorShade, BrandColorShade];
+}
+
+export const BRAND_COLOR_FAMILIES: BrandColorFamily[] = [
+  {
+    id: 'blue',
+    name: 'Royal Blue',
+    description: 'Classic institutional navy & crisp cobalt accents',
+    shades: [
+      { key: 'light', label: 'Light Blue', hex: '#2563eb' },
+      { key: 'standard', label: 'Royal Blue', hex: '#1d4ed8' },
+      { key: 'dark', label: 'Deep Navy', hex: '#1e3a8a' },
+    ],
+  },
+  {
+    id: 'green',
+    name: 'Emerald Green',
+    description: 'Fresh academic forest & balanced emerald highlights',
+    shades: [
+      { key: 'light', label: 'Light Emerald', hex: '#10b981' },
+      { key: 'standard', label: 'Forest Emerald', hex: '#047857' },
+      { key: 'dark', label: 'Deep Pine', hex: '#064e3b' },
+    ],
+  },
+  {
+    id: 'red',
+    name: 'Crimson Red',
+    description: 'Authoritative collegiate crimson & warm scarlet',
+    shades: [
+      { key: 'light', label: 'Bright Crimson', hex: '#ef4444' },
+      { key: 'standard', label: 'Crimson Red', hex: '#b91c1c' },
+      { key: 'dark', label: 'Burgundy Dark', hex: '#7f1d1d' },
+    ],
+  },
+  {
+    id: 'purple',
+    name: 'Royal Purple',
+    description: 'Refined plum & rich academic violet',
+    shades: [
+      { key: 'light', label: 'Light Purple', hex: '#a855f7' },
+      { key: 'standard', label: 'Plum Purple', hex: '#7e22ce' },
+      { key: 'dark', label: 'Deep Plum', hex: '#581c87' },
+    ],
+  },
+  {
+    id: 'orange',
+    name: 'Sunset Orange',
+    description: 'Energetic burnt orange & warm terracotta',
+    shades: [
+      { key: 'light', label: 'Bright Orange', hex: '#f97316' },
+      { key: 'standard', label: 'Burnt Orange', hex: '#c2410c' },
+      { key: 'dark', label: 'Deep Rust', hex: '#7c2d12' },
+    ],
+  },
+  {
+    id: 'teal',
+    name: 'Deep Teal',
+    description: 'Modern campus teal with crisp cyan-slate balance',
+    shades: [
+      { key: 'light', label: 'Bright Teal', hex: '#14b8a6' },
+      { key: 'standard', label: 'Deep Teal', hex: '#0f766e' },
+      { key: 'dark', label: 'Dark Spruce', hex: '#134e4a' },
+    ],
+  },
+  {
+    id: 'pink',
+    name: 'Rose Pink',
+    description: 'Contemporary magenta rose & deep berry',
+    shades: [
+      { key: 'light', label: 'Bright Rose', hex: '#ec4899' },
+      { key: 'standard', label: 'Rose Crimson', hex: '#be185d' },
+      { key: 'dark', label: 'Deep Berry', hex: '#831843' },
+    ],
+  },
+  {
+    id: 'indigo',
+    name: 'Imperial Indigo',
+    description: 'Executive indigo with cool slate contrast',
+    shades: [
+      { key: 'light', label: 'Bright Indigo', hex: '#4f46e5' },
+      { key: 'standard', label: 'Imperial Indigo', hex: '#4338ca' },
+      { key: 'dark', label: 'Midnight Indigo', hex: '#312e81' },
+    ],
+  },
+  {
+    id: 'amber',
+    name: 'Warm Amber',
+    description: 'Heritage gold ochre & deep bronze accents',
+    shades: [
+      { key: 'light', label: 'Golden Amber', hex: '#f59e0b' },
+      { key: 'standard', label: 'Amber Ochre', hex: '#b45309' },
+      { key: 'dark', label: 'Deep Bronze', hex: '#78350f' },
+    ],
+  },
+  {
+    id: 'cyan',
+    name: 'Ocean Cyan',
+    description: 'Clean cerulean cyan for STEM & digital portals',
+    shades: [
+      { key: 'light', label: 'Bright Cyan', hex: '#06b6d4' },
+      { key: 'standard', label: 'Ocean Cyan', hex: '#0e7490' },
+      { key: 'dark', label: 'Deep Marine', hex: '#164e63' },
+    ],
+  },
+  {
+    id: 'violet',
+    name: 'Amethyst Violet',
+    description: 'Modern editorial violet & deep iris',
+    shades: [
+      { key: 'light', label: 'Bright Violet', hex: '#7c3aed' },
+      { key: 'standard', label: 'Royal Violet', hex: '#6d28d9' },
+      { key: 'dark', label: 'Deep Iris', hex: '#4c1d95' },
+    ],
+  },
+  {
+    id: 'slate',
+    name: 'Charcoal Slate',
+    description: 'Minimalist monochrome graphite & ink slate',
+    shades: [
+      { key: 'light', label: 'Steel Slate', hex: '#475569' },
+      { key: 'standard', label: 'Charcoal Slate', hex: '#334155' },
+      { key: 'dark', label: 'Obsidian Ink', hex: '#0f172a' },
+    ],
+  },
+];
+
+export const BRAND_COLOR_PRESETS: Array<{ name: string; hex: string }> = BRAND_COLOR_FAMILIES.map(
+  (family) => ({
+    name: family.name,
+    hex: family.shades[1].hex,
+  })
+);
+
+export type ThemeSurfaceStyle = 'crisp_light' | 'tinted_header' | 'deep_sidebar';
+
+export interface ThemeSurfaceOption {
+  id: ThemeSurfaceStyle;
+  label: string;
+  description: string;
+}
+
+export const THEME_SURFACE_OPTIONS: ThemeSurfaceOption[] = [
+  {
+    id: 'crisp_light',
+    label: 'Clean Light Surfaces',
+    description: 'White sidebar & topbar with tinted active highlights',
+  },
+  {
+    id: 'tinted_header',
+    label: 'Branded Top Bar',
+    description: 'Full brand-colored top navigation bar with accessible contrast',
+  },
+  {
+    id: 'deep_sidebar',
+    label: 'Branded Sidebar & Header',
+    description: 'Deep brand-tinted navigation rail with crisp white active items',
+  },
 ];
 
 export const UI_TEXT_REGISTRY: UiTextRegistryItem[] = [
@@ -75,6 +235,12 @@ export const UI_TEXT_REGISTRY: UiTextRegistryItem[] = [
   { key: 'nav.users', category: 'Global & Navigation', label: 'Menu: Admissions & Staff', defaultValue: 'Admissions & Staff', elementType: 'Menu' },
   { key: 'nav.guardians', category: 'Global & Navigation', label: 'Menu: Guardian Links', defaultValue: 'Guardian Links', elementType: 'Menu' },
   { key: 'nav.exams', category: 'Global & Navigation', label: 'Menu: Exams & Promotions', defaultValue: 'Exams & Promotions', elementType: 'Menu' },
+  { key: 'nav.examGrading', category: 'Global & Navigation', label: 'Menu Group: Examination & Grading', defaultValue: 'Examination & Grading', elementType: 'Menu' },
+  { key: 'nav.examManagement', category: 'Global & Navigation', label: 'Menu: Examination', defaultValue: 'Examination', elementType: 'Menu' },
+  { key: 'nav.markEntry', category: 'Global & Navigation', label: 'Menu: Mark Entry', defaultValue: 'Mark Entry', elementType: 'Menu' },
+  { key: 'nav.examResult', category: 'Global & Navigation', label: 'Menu: Result', defaultValue: 'Result', elementType: 'Menu' },
+  { key: 'nav.tabulation', category: 'Global & Navigation', label: 'Menu: Tabulation', defaultValue: 'Tabulation', elementType: 'Menu' },
+  { key: 'nav.studentPromotion', category: 'Global & Navigation', label: 'Menu: Student Promotion', defaultValue: 'Student Promotion', elementType: 'Menu' },
   { key: 'nav.assignments', category: 'Global & Navigation', label: 'Menu: Assignments', defaultValue: 'Assignments', elementType: 'Menu' },
   { key: 'nav.finance', category: 'Global & Navigation', label: 'Menu: Accounts & Fees', defaultValue: 'Accounts & Fees', elementType: 'Menu' },
   { key: 'nav.feePurposes', category: 'Global & Navigation', label: 'Menu: Fee Purpose & Structures', defaultValue: 'Fee Purpose & Structures', elementType: 'Menu' },
@@ -94,6 +260,8 @@ export const UI_TEXT_REGISTRY: UiTextRegistryItem[] = [
   { key: 'nav.teacherResults', category: 'Global & Navigation', label: 'Teacher Menu: Class Results', defaultValue: 'Class Results', elementType: 'Menu' },
   { key: 'nav.teacherNotices', category: 'Global & Navigation', label: 'Portal Menu: Notice Board', defaultValue: 'Notice Board', elementType: 'Menu' },
   { key: 'nav.studentOverview', category: 'Global & Navigation', label: 'Student Menu: Overview', defaultValue: 'Student Overview', elementType: 'Menu' },
+  { key: 'nav.studentMarksheet', category: 'Global & Navigation', label: 'Student Menu: Marksheet', defaultValue: 'Marksheet', elementType: 'Menu' },
+  { key: 'nav.studentOnlineExams', category: 'Global & Navigation', label: 'Student Menu: Online Exams', defaultValue: 'Online Exams', elementType: 'Menu' },
   { key: 'nav.studentResults', category: 'Global & Navigation', label: 'Student Menu: Published Results', defaultValue: 'Published Results', elementType: 'Menu' },
   { key: 'nav.studentFees', category: 'Global & Navigation', label: 'Student Menu: Fees & Invoices', defaultValue: 'Fees & Invoices', elementType: 'Menu' },
   { key: 'nav.studentClass', category: 'Global & Navigation', label: 'Student Menu: Class & History', defaultValue: 'Class & History', elementType: 'Menu' },
@@ -132,10 +300,11 @@ export const UI_TEXT_REGISTRY: UiTextRegistryItem[] = [
   // Examinations & Results
   { key: 'exams.title', category: 'Examinations & Results', label: 'Examinations Heading', defaultValue: 'Examinations, Grading & Promotions', elementType: 'Heading' },
   { key: 'exams.tabExams', category: 'Examinations & Results', label: 'Tab: Examinations', defaultValue: 'Examinations', elementType: 'Tab' },
-  { key: 'exams.tabMarks', category: 'Examinations & Results', label: 'Tab: Marks Entry', defaultValue: 'Marks Entry', elementType: 'Tab' },
-  { key: 'exams.tabResults', category: 'Examinations & Results', label: 'Tab: Results & Tabulation', defaultValue: 'Results & Tabulation', elementType: 'Tab' },
-  { key: 'exams.tabPromotions', category: 'Examinations & Results', label: 'Tab: Student Promotions', defaultValue: 'Student Promotions', elementType: 'Tab' },
-  { key: 'exams.saveMarksButton', category: 'Examinations & Results', label: 'Button: Save Marks', defaultValue: 'Save Marks', elementType: 'Button' },
+  { key: 'exams.tabMarks', category: 'Examinations & Results', label: 'Tab: Mark Entry', defaultValue: 'Mark Entry', elementType: 'Tab' },
+  { key: 'exams.tabResults', category: 'Examinations & Results', label: 'Tab: Result', defaultValue: 'Result', elementType: 'Tab' },
+  { key: 'exams.tabTabulation', category: 'Examinations & Results', label: 'Tab: Tabulation', defaultValue: 'Tabulation', elementType: 'Tab' },
+  { key: 'exams.tabPromotions', category: 'Examinations & Results', label: 'Tab: Student Promotion', defaultValue: 'Student Promotion', elementType: 'Tab' },
+  { key: 'exams.saveMarksButton', category: 'Examinations & Results', label: 'Button: Save Marks', defaultValue: 'Save Draft Marks', elementType: 'Button' },
 
   // Finance & Counter Cash
   { key: 'finance.title', category: 'Finance & Counter Cash', label: 'Finance Module Heading', defaultValue: 'Fee Management & Payment Collection', elementType: 'Heading' },
@@ -188,10 +357,151 @@ export function mixHexColors(hexA: string, hexB: string, weightA: number): strin
   return rgbToHex(r1 * w + r2 * (1 - w), g1 * w + g2 * (1 - w), b1 * w + b2 * (1 - w));
 }
 
+export function getRelativeLuminance(hex: string): number {
+  const [r8, g8, b8] = hexToRgb(hex);
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(r8) + 0.7152 * toLinear(g8) + 0.0722 * toLinear(b8);
+}
+
+export function getContrastRatio(hexA: string, hexB: string): number {
+  const l1 = getRelativeLuminance(hexA);
+  const l2 = getRelativeLuminance(hexB);
+  const bright = Math.max(l1, l2);
+  const dark = Math.min(l1, l2);
+  return (bright + 0.05) / (dark + 0.05);
+}
+
 export function getContrastingTextColor(hex: string): string {
-  const [r, g, b] = hexToRgb(hex);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.65 ? '#0f172a' : '#ffffff';
+  const whiteContrast = getContrastRatio(hex, '#ffffff');
+  const darkContrast = getContrastRatio(hex, '#0f172a');
+  return darkContrast > whiteContrast && whiteContrast < 4.5 ? '#0f172a' : '#ffffff';
+}
+
+export function ensureWcagContrast(
+  foregroundHex: string,
+  backgroundHex: string,
+  minRatio = 4.5
+): string {
+  if (getContrastRatio(foregroundHex, backgroundHex) >= minRatio) {
+    return foregroundHex;
+  }
+  const bgLum = getRelativeLuminance(backgroundHex);
+  const target = bgLum > 0.5 ? '#0f172a' : '#ffffff';
+  for (let step = 1; step <= 16; step++) {
+    const weight = 1 - step / 16;
+    const candidate = mixHexColors(foregroundHex, target, weight);
+    if (getContrastRatio(candidate, backgroundHex) >= minRatio) {
+      return candidate;
+    }
+  }
+  return target;
+}
+
+export function findBrandColorMatch(
+  hex?: string
+): { family: BrandColorFamily; shade: BrandColorShade } | null {
+  if (!hex) return null;
+  const normalized = hex.trim().toLowerCase();
+  for (const family of BRAND_COLOR_FAMILIES) {
+    for (const shade of family.shades) {
+      if (shade.hex.toLowerCase() === normalized) {
+        return { family, shade };
+      }
+    }
+  }
+  return null;
+}
+
+export function buildThemeFromPrimaryColor(
+  primaryHex: string,
+  surfaceStyle: ThemeSurfaceStyle = 'crisp_light',
+  baseTheme: UiThemeConfig = {}
+): UiThemeConfig {
+  const primary = /^#[0-9a-fA-F]{6}$/.test(primaryHex) ? primaryHex.toLowerCase() : DEFAULT_UI_THEME.primaryColor;
+  const primaryHover =
+    getRelativeLuminance(primary) < 0.05
+      ? mixHexColors(primary, '#ffffff', 0.85)
+      : mixHexColors(primary, '#0f172a', 0.8);
+  const primaryText = getContrastingTextColor(primary);
+  const selectedBg = mixHexColors(primary, '#ffffff', 0.11);
+  const selectedText = ensureWcagContrast(mixHexColors(primary, '#0f172a', 0.82), selectedBg, 4.5);
+
+  if (surfaceStyle === 'deep_sidebar') {
+    const sidebarBg = mixHexColors(primary, '#0f172a', 0.38);
+    const sidebarText = '#e2e8f0';
+    const sidebarIcon = '#cbd5e1';
+    const sidebarActiveBg = mixHexColors(primary, '#ffffff', 0.12);
+    const sidebarActiveText = ensureWcagContrast(mixHexColors(primary, '#0f172a', 0.85), sidebarActiveBg, 4.5);
+
+    const topbarBg = primary;
+    const topbarText = getContrastingTextColor(topbarBg);
+    const topbarIcon = topbarText;
+
+    return {
+      ...baseTheme,
+      primaryColor: primary,
+      primaryHoverColor: primaryHover,
+      primaryTextColor: primaryText,
+      selectedBgColor: selectedBg,
+      selectedTextColor: selectedText,
+      sidebarBgColor: sidebarBg,
+      sidebarTextColor: sidebarText,
+      sidebarIconColor: sidebarIcon,
+      sidebarActiveBgColor: sidebarActiveBg,
+      sidebarActiveTextColor: sidebarActiveText,
+      topbarBgColor: topbarBg,
+      topbarTextColor: topbarText,
+      topbarIconColor: topbarIcon,
+      topbarMenuBgColor: DEFAULT_UI_THEME.topbarMenuBgColor,
+      topbarMenuTextColor: DEFAULT_UI_THEME.topbarMenuTextColor,
+    };
+  }
+
+  if (surfaceStyle === 'tinted_header') {
+    const topbarBg = primary;
+    const topbarText = getContrastingTextColor(topbarBg);
+    return {
+      ...baseTheme,
+      primaryColor: primary,
+      primaryHoverColor: primaryHover,
+      primaryTextColor: primaryText,
+      selectedBgColor: selectedBg,
+      selectedTextColor: selectedText,
+      sidebarBgColor: DEFAULT_UI_THEME.sidebarBgColor,
+      sidebarTextColor: DEFAULT_UI_THEME.sidebarTextColor,
+      sidebarIconColor: ensureWcagContrast(mixHexColors(primary, '#64748b', 0.45), '#ffffff', 3.2),
+      sidebarActiveBgColor: selectedBg,
+      sidebarActiveTextColor: selectedText,
+      topbarBgColor: topbarBg,
+      topbarTextColor: topbarText,
+      topbarIconColor: topbarText,
+      topbarMenuBgColor: DEFAULT_UI_THEME.topbarMenuBgColor,
+      topbarMenuTextColor: DEFAULT_UI_THEME.topbarMenuTextColor,
+    };
+  }
+
+  // crisp_light default
+  return {
+    ...baseTheme,
+    primaryColor: primary,
+    primaryHoverColor: primaryHover,
+    primaryTextColor: primaryText,
+    selectedBgColor: selectedBg,
+    selectedTextColor: selectedText,
+    sidebarBgColor: DEFAULT_UI_THEME.sidebarBgColor,
+    sidebarTextColor: DEFAULT_UI_THEME.sidebarTextColor,
+    sidebarIconColor: ensureWcagContrast(mixHexColors(primary, '#64748b', 0.35), '#ffffff', 3.2),
+    sidebarActiveBgColor: selectedBg,
+    sidebarActiveTextColor: selectedText,
+    topbarBgColor: DEFAULT_UI_THEME.topbarBgColor,
+    topbarTextColor: DEFAULT_UI_THEME.topbarTextColor,
+    topbarIconColor: ensureWcagContrast(mixHexColors(primary, '#475569', 0.4), '#ffffff', 4.5),
+    topbarMenuBgColor: DEFAULT_UI_THEME.topbarMenuBgColor,
+    topbarMenuTextColor: DEFAULT_UI_THEME.topbarMenuTextColor,
+  };
 }
 
 export function buildThemeCssVariables(
@@ -200,10 +510,16 @@ export function buildThemeCssVariables(
 ): Record<string, string> {
   const theme = themeInput ?? {};
   const primary = theme.primaryColor || fallbackBrandColor || DEFAULT_UI_THEME.primaryColor;
-  const primaryHover = theme.primaryHoverColor || mixHexColors(primary, '#0f172a', 0.82);
+  const primaryHover =
+    theme.primaryHoverColor ||
+    (getRelativeLuminance(primary) < 0.05
+      ? mixHexColors(primary, '#ffffff', 0.85)
+      : mixHexColors(primary, '#0f172a', 0.8));
   const primaryText = theme.primaryTextColor || getContrastingTextColor(primary);
-  const selectedBg = theme.selectedBgColor || mixHexColors(primary, '#ffffff', 0.1);
-  const selectedText = theme.selectedTextColor || mixHexColors(primary, '#0f172a', 0.85);
+  const selectedBg = theme.selectedBgColor || mixHexColors(primary, '#ffffff', 0.11);
+  const rawSelectedText = theme.selectedTextColor || mixHexColors(primary, '#0f172a', 0.85);
+  const selectedText = ensureWcagContrast(rawSelectedText, selectedBg, 4.5);
+
   const hoverBg = theme.hoverBgColor || DEFAULT_UI_THEME.hoverBgColor;
   const bg = theme.backgroundColor || DEFAULT_UI_THEME.backgroundColor;
   const surface = theme.surfaceColor || DEFAULT_UI_THEME.surfaceColor;
@@ -214,16 +530,28 @@ export function buildThemeCssVariables(
   const secText = theme.buttonSecondaryText || DEFAULT_UI_THEME.buttonSecondaryText;
 
   const sidebarBg = theme.sidebarBgColor || surface;
-  const sidebarText = theme.sidebarTextColor || DEFAULT_UI_THEME.sidebarTextColor;
+  const sidebarText = ensureWcagContrast(theme.sidebarTextColor || DEFAULT_UI_THEME.sidebarTextColor, sidebarBg, 4.5);
   const sidebarActiveBg = theme.sidebarActiveBgColor || selectedBg;
-  const sidebarActiveText = theme.sidebarActiveTextColor || selectedText;
-  const sidebarIcon = theme.sidebarIconColor || muted;
+  const sidebarActiveText = ensureWcagContrast(
+    theme.sidebarActiveTextColor || selectedText,
+    sidebarActiveBg,
+    4.5
+  );
+  const sidebarIcon = ensureWcagContrast(theme.sidebarIconColor || muted, sidebarBg, 3.0);
 
   const topbarBg = theme.topbarBgColor || surface;
-  const topbarText = theme.topbarTextColor || text;
-  const topbarIcon = theme.topbarIconColor || DEFAULT_UI_THEME.topbarIconColor;
+  const topbarText = ensureWcagContrast(theme.topbarTextColor || text, topbarBg, 4.5);
+  const topbarIcon = ensureWcagContrast(theme.topbarIconColor || DEFAULT_UI_THEME.topbarIconColor, topbarBg, 3.5);
   const topbarMenuBg = theme.topbarMenuBgColor || surface;
-  const topbarMenuText = theme.topbarMenuTextColor || text;
+  const topbarMenuText = ensureWcagContrast(theme.topbarMenuTextColor || text, topbarMenuBg, 4.5);
+
+  const linkColor = ensureWcagContrast(primary, surface, 4.5);
+  const linkHover = ensureWcagContrast(primaryHover, surface, 4.5);
+  const focusRing = ensureWcagContrast(primary, surface, 3.0);
+  const sidebarHoverBg =
+    getRelativeLuminance(sidebarBg) < 0.35
+      ? mixHexColors('#ffffff', sidebarBg, 0.12)
+      : hoverBg;
 
   const radiusMd =
     theme.borderRadius === 'sharp' ? '2px' : theme.borderRadius === 'rounded' ? '10px' : '6px';
@@ -238,8 +566,9 @@ export function buildThemeCssVariables(
     '--color-blue-100': mixHexColors(primary, '#ffffff', 0.18),
     '--color-blue-200': mixHexColors(primary, '#ffffff', 0.34),
     '--color-blue-300': mixHexColors(primary, '#ffffff', 0.52),
-    '--color-blue-500': mixHexColors(primary, '#ffffff', 0.8),
-    '--color-blue-600': mixHexColors(primary, '#ffffff', 0.92),
+    '--color-blue-400': mixHexColors(primary, '#ffffff', 0.68),
+    '--color-blue-500': mixHexColors(primary, '#ffffff', 0.82),
+    '--color-blue-600': linkColor,
     '--color-blue-700': primary,
     '--color-blue-800': primaryHover,
     '--color-blue-900': mixHexColors(primary, '#0f172a', 0.65),
@@ -248,7 +577,11 @@ export function buildThemeCssVariables(
     '--ui-btn-text': primaryText,
     '--ui-selected-bg': selectedBg,
     '--ui-selected-text': selectedText,
+    '--ui-link-color': linkColor,
+    '--ui-link-hover': linkHover,
+    '--ui-focus-ring': focusRing,
     '--ui-hover-bg': hoverBg,
+    '--ui-sidebar-hover-bg': sidebarHoverBg,
     '--ui-bg': bg,
     '--ui-surface': surface,
     '--ui-text': text,

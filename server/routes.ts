@@ -555,6 +555,124 @@ export function registerRoutes(app: Express): void {
     }
   });
 
+  app.get('/api/super-admin/student-statistics', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const dateFrom = isValidIsoDate(req.query.dateFrom) ? String(req.query.dateFrom).trim() : '';
+      const dateTo = isValidIsoDate(req.query.dateTo) ? String(req.query.dateTo).trim() : '';
+      const organizationId = req.query.organizationId && req.query.organizationId !== 'all' ? Number(req.query.organizationId) : null;
+
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const effDateExpr = "COALESCE(NULLIF(sp.admission_date, ''), substr(u.created_at, 1, 10))";
+
+      const joinFilters: string[] = [];
+      const joinParams: Array<string | number> = [];
+      if (dateFrom) {
+        joinFilters.push(`${effDateExpr} >= ?`);
+        joinParams.push(dateFrom);
+      }
+      if (dateTo) {
+        joinFilters.push(`${effDateExpr} <= ?`);
+        joinParams.push(dateTo);
+      }
+      const dateJoinClause = joinFilters.length > 0 ? ` AND ${joinFilters.join(' AND ')}` : '';
+      const newAdmissionsCond = dateFrom || dateTo ? '1 = 1' : `${effDateExpr} >= ?`;
+      const queryParams: Array<string | number> = dateFrom || dateTo ? [...joinParams] : [thirtyDaysAgo, ...joinParams];
+
+      let orgWhere = 'WHERE 1=1';
+      if (organizationId && Number.isInteger(organizationId)) {
+        orgWhere += ' AND o.id = ?';
+        queryParams.push(organizationId);
+      }
+
+      const rows = await queryAll<{
+        organization_id: number;
+        organization_name: string;
+        organization_code: string;
+        institution_type: string;
+        organization_status: string;
+        total_students: number;
+        active_students: number;
+        inactive_students: number;
+        new_admissions: number;
+        male_students: number;
+        female_students: number;
+        transferred_students: number;
+        graduated_students: number;
+      }>(
+        `SELECT
+           o.id as organization_id,
+           o.name as organization_name,
+           o.code as organization_code,
+           o.institution_type,
+           o.status as organization_status,
+           COUNT(u.id) as total_students,
+           COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND u.status = 'active' AND COALESCE(sp.is_archived, 0) = 0 AND LOWER(COALESCE(sp.academic_status, 'active')) NOT IN ('inactive', 'transferred', 'graduated') THEN 1 ELSE 0 END), 0) as active_students,
+           COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND (u.status = 'inactive' OR COALESCE(sp.is_archived, 0) = 1 OR LOWER(COALESCE(sp.academic_status, '')) = 'inactive') THEN 1 ELSE 0 END), 0) as inactive_students,
+           COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND ${newAdmissionsCond} THEN 1 ELSE 0 END), 0) as new_admissions,
+           COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND LOWER(COALESCE(sp.gender, '')) = 'male' THEN 1 ELSE 0 END), 0) as male_students,
+           COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND LOWER(COALESCE(sp.gender, '')) = 'female' THEN 1 ELSE 0 END), 0) as female_students,
+           COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND LOWER(COALESCE(sp.academic_status, '')) = 'transferred' THEN 1 ELSE 0 END), 0) as transferred_students,
+           COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND LOWER(COALESCE(sp.academic_status, '')) = 'graduated' THEN 1 ELSE 0 END), 0) as graduated_students
+         FROM organizations o
+         LEFT JOIN (
+           users u
+           JOIN user_roles ur ON ur.user_id = u.id
+           JOIN roles r ON r.id = ur.role_id AND r.name = 'student'
+           LEFT JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
+         ) ON u.organization_id = o.id${dateJoinClause}
+         ${orgWhere}
+         GROUP BY o.id, o.name, o.code, o.institution_type, o.status
+         ORDER BY total_students DESC, o.id DESC`,
+        queryParams
+      );
+
+      const totals = rows.reduce(
+        (acc, row) => ({
+          totalStudents: acc.totalStudents + Number(row.total_students ?? 0),
+          activeStudents: acc.activeStudents + Number(row.active_students ?? 0),
+          inactiveStudents: acc.inactiveStudents + Number(row.inactive_students ?? 0),
+          newAdmissions: acc.newAdmissions + Number(row.new_admissions ?? 0),
+          maleStudents: acc.maleStudents + Number(row.male_students ?? 0),
+          femaleStudents: acc.femaleStudents + Number(row.female_students ?? 0),
+          transferredStudents: acc.transferredStudents + Number(row.transferred_students ?? 0),
+          graduatedStudents: acc.graduatedStudents + Number(row.graduated_students ?? 0),
+        }),
+        {
+          totalStudents: 0,
+          activeStudents: 0,
+          inactiveStudents: 0,
+          newAdmissions: 0,
+          maleStudents: 0,
+          femaleStudents: 0,
+          transferredStudents: 0,
+          graduatedStudents: 0,
+        }
+      );
+
+      res.json({
+        institutions: rows.map((r) => ({
+          organization_id: Number(r.organization_id),
+          organization_name: r.organization_name,
+          organization_code: r.organization_code,
+          institution_type: r.institution_type,
+          organization_status: r.organization_status,
+          total_students: Number(r.total_students ?? 0),
+          active_students: Number(r.active_students ?? 0),
+          inactive_students: Number(r.inactive_students ?? 0),
+          new_admissions: Number(r.new_admissions ?? 0),
+          male_students: Number(r.male_students ?? 0),
+          female_students: Number(r.female_students ?? 0),
+          transferred_students: Number(r.transferred_students ?? 0),
+          graduated_students: Number(r.graduated_students ?? 0),
+        })),
+        totals,
+      });
+    } catch (err) {
+      console.error('Super admin student statistics failed:', err);
+      res.status(500).json({ error: 'Failed to load institution-wise student statistics.' });
+    }
+  });
+
   app.get('/api/super-admin/organizations', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
     try {
       const search = sanitizeText(req.query.search, 120).toLowerCase();
@@ -1825,7 +1943,7 @@ export function registerRoutes(app: Express): void {
       const user = req.user!;
       const orgId = user.organizationId!;
 
-      const [organization, studentProfile, enrollments, publishedResultsCount, pendingAssignmentsCount, duesSummary] =
+      const [organization, studentProfile, enrollments, publishedResultsCount, pendingAssignmentsCount, duesSummary, onlineExamsCount] =
         await Promise.all([
           queryOne('SELECT id, name, code, email, phone, address, institution_type, logo_url, brand_color, currency FROM organizations WHERE id = ?', [orgId]),
           queryOne(
@@ -1852,7 +1970,10 @@ export function registerRoutes(app: Express): void {
             [user.id, orgId]
           ),
           queryOne<{ count: number }>(
-            "SELECT COUNT(*) as count FROM results WHERE student_user_id = ? AND organization_id = ? AND status = 'published'",
+            `SELECT COUNT(*) as count
+             FROM results r
+             JOIN examinations e ON e.id = r.examination_id AND e.organization_id = r.organization_id
+             WHERE r.student_user_id = ? AND r.organization_id = ? AND r.status = 'published' AND e.approval_status = 'published'`,
             [user.id, orgId]
           ),
           queryOne<{ count: number }>(
@@ -1868,6 +1989,15 @@ export function registerRoutes(app: Express): void {
              WHERE student_user_id = ? AND organization_id = ? AND status IN ('due', 'partial')`,
             [user.id, orgId]
           ),
+          queryOne<{ count: number }>(
+            `SELECT COUNT(*) as count
+             FROM examinations e
+             JOIN student_profiles sp ON sp.class_id = e.class_id AND sp.organization_id = e.organization_id
+             WHERE sp.user_id = ? AND e.organization_id = ?
+               AND e.delivery_mode IN ('online', 'hybrid')
+               AND e.is_online_published = 1 AND e.status = 'active'`,
+            [user.id, orgId]
+          ),
         ]);
 
       res.json({
@@ -1878,6 +2008,7 @@ export function registerRoutes(app: Express): void {
           publishedResults: Number(publishedResultsCount?.count ?? 0),
           pendingAssignments: Number(pendingAssignmentsCount?.count ?? 0),
           totalDueAmount: Number(duesSummary?.total_due ?? 0),
+          onlineExams: Number(onlineExamsCount?.count ?? 0),
         },
       });
     } catch (err) {

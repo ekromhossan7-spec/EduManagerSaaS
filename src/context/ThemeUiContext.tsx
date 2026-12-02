@@ -1,7 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../lib/api.ts';
 import { DEFAULT_LOGIN_PAGE_CONFIG, mergeLoginPageConfig } from '../lib/loginPageDefaults.ts';
-import { buildThemeCssVariables, DEFAULT_UI_THEME, UI_TEXT_REGISTRY } from '../lib/uiRegistry.ts';
+import {
+  buildThemeCssVariables,
+  DEFAULT_UI_THEME,
+  ensureWcagContrast,
+  getContrastingTextColor,
+  UI_TEXT_REGISTRY,
+} from '../lib/uiRegistry.ts';
 import type { LoginPageConfig, UiThemeConfig } from '../types/index.ts';
 import { useAuth } from './AuthContext.tsx';
 
@@ -28,6 +34,8 @@ interface ThemeUiContextValue {
   isThemedScope: boolean;
   themedStyleVars: React.CSSProperties;
   loginPageConfig: LoginPageConfig;
+  previewTheme: UiThemeConfig | null;
+  setPreviewTheme: React.Dispatch<React.SetStateAction<UiThemeConfig | null>>;
   t: (key: string, fallback?: string) => string;
   reloadUiConfig: () => Promise<void>;
   reloadLoginConfig: () => Promise<void>;
@@ -48,6 +56,7 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
     effectiveTextOverrides: {},
     canCustomizeUi: false,
   });
+  const [previewTheme, setPreviewTheme] = useState<UiThemeConfig | null>(null);
   const [loginPageConfig, setLoginPageConfig] = useState<LoginPageConfig>(() =>
     mergeLoginPageConfig(DEFAULT_LOGIN_PAGE_CONFIG)
   );
@@ -91,6 +100,7 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    setPreviewTheme(null);
     reloadUiConfig();
   }, [
     reloadUiConfig,
@@ -132,35 +142,57 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, loginPageConfig.loginPageTitle, loginPageConfig.platformTabTitle, loginPageConfig.faviconUrl]);
 
-  const isThemedScope = config.scope !== 'super_admin';
+  const isTextOverrideScope = config.scope !== 'super_admin';
+  const isThemedScope = true;
+
+  const safeEffectiveTheme = config.effectiveTheme ?? {};
+  const activeTheme = previewTheme ?? safeEffectiveTheme;
+  const safeEffectiveTextOverrides = config.effectiveTextOverrides ?? {};
 
   const effectiveBrandColor =
-    user && user.primaryRole !== 'super_admin'
-      ? user.organizationBrandColor || config.brandColor || DEFAULT_UI_THEME.primaryColor
-      : '#1d4ed8';
+    activeTheme.primaryColor ||
+    (user && user.primaryRole !== 'super_admin' && user.organizationBrandColor && user.organizationBrandColor !== '#1d4ed8'
+      ? user.organizationBrandColor
+      : config.brandColor) ||
+    DEFAULT_UI_THEME.primaryColor;
 
   const effectiveLogoUrl =
     user && user.primaryRole !== 'super_admin'
       ? user.organizationLogoUrl || config.logoUrl || ''
       : '';
 
-  const safeEffectiveTheme = config.effectiveTheme ?? {};
-  const safeEffectiveTextOverrides = config.effectiveTextOverrides ?? {};
-
   const themedStyleVars = useMemo(() => {
-    if (!isThemedScope) return {} as React.CSSProperties;
-    return buildThemeCssVariables(safeEffectiveTheme, effectiveBrandColor) as React.CSSProperties;
-  }, [isThemedScope, safeEffectiveTheme, effectiveBrandColor]);
+    return buildThemeCssVariables(activeTheme, effectiveBrandColor) as React.CSSProperties;
+  }, [activeTheme, effectiveBrandColor]);
+
+  const effectiveLoginPageConfig = useMemo<LoginPageConfig>(() => {
+    const defaultBtn = DEFAULT_LOGIN_PAGE_CONFIG.colors.buttonBgColor.toLowerCase();
+    const currentBtn = (loginPageConfig.colors?.buttonBgColor || '').toLowerCase();
+    if (currentBtn === defaultBtn && effectiveBrandColor.toLowerCase() !== defaultBtn) {
+      const cardBg = loginPageConfig.colors.cardBgColor || '#ffffff';
+      return {
+        ...loginPageConfig,
+        colors: {
+          ...loginPageConfig.colors,
+          buttonBgColor: effectiveBrandColor,
+          buttonTextColor: getContrastingTextColor(effectiveBrandColor),
+          linkColor: ensureWcagContrast(effectiveBrandColor, cardBg, 4.5),
+          inputFocusBorderColor: ensureWcagContrast(effectiveBrandColor, cardBg, 3.0),
+        },
+      };
+    }
+    return loginPageConfig;
+  }, [loginPageConfig, effectiveBrandColor]);
 
   const t = useCallback(
     (key: string, fallback?: string): string => {
-      if (isThemedScope) {
+      if (isTextOverrideScope) {
         const override = safeEffectiveTextOverrides[key];
         if (override && override.trim()) return override;
       }
       return fallback ?? DEFAULT_MAP.get(key) ?? key;
     },
-    [isThemedScope, safeEffectiveTextOverrides]
+    [isTextOverrideScope, safeEffectiveTextOverrides]
   );
 
   return (
@@ -175,7 +207,9 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
         globalTextOverrides: config.globalTextOverrides || {},
         isThemedScope,
         themedStyleVars,
-        loginPageConfig,
+        loginPageConfig: effectiveLoginPageConfig,
+        previewTheme,
+        setPreviewTheme,
         t,
         reloadUiConfig,
         reloadLoginConfig,
