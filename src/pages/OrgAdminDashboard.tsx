@@ -10,6 +10,7 @@ import {
   CreditCard,
   FileSpreadsheet,
   GraduationCap,
+  History,
   Landmark,
   Layers,
   LayoutDashboard,
@@ -30,6 +31,7 @@ import { ExaminationModule } from '../components/institution/ExaminationModule.t
 import { FinanceModule, type FinanceTabId } from '../components/institution/FinanceModule.tsx';
 import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
+import { StudentAcademicHistoryModule } from '../components/institution/StudentAcademicHistoryModule.tsx';
 import { StudentManagementModule } from '../components/institution/StudentManagementModule.tsx';
 import { AnnouncementBanner } from '../components/ui/AnnouncementBanner.tsx';
 import { StatusText } from '../components/ui/StatusText.tsx';
@@ -107,11 +109,12 @@ export function OrgAdminDashboard() {
     if (isAccountant) {
       return [
         { id: 'overview', label: t('nav.overview', 'Overview'), icon: LayoutDashboard },
-        { id: 'finance-ledger', label: t('nav.ledger', 'Ledger'), icon: FileSpreadsheet },
+        { id: 'finance-ledger', label: t('nav.ledger', 'Ledger'), icon: FileSpreadsheet, section: 'Accounting' },
         {
           id: 'finance-group',
           label: t('nav.finance', 'Accounts & Fees'),
           icon: Banknote,
+          section: 'Accounting',
           children: [
             { id: 'finance-due-collection', label: 'Student Due Collection' },
             { id: 'finance-dues', label: 'Student Fees Due' },
@@ -119,10 +122,10 @@ export function OrgAdminDashboard() {
             { id: 'finance-transactions', label: 'Transaction & Invoice' },
           ],
         },
-        { id: 'finance-purposes', label: t('nav.feePurposes', 'Fee Purpose & Structures'), icon: Tags },
-        { id: 'finance-income-expense', label: t('nav.incomeExpense', 'Income & Expense'), icon: Wallet },
-        { id: 'finance-gateways', label: t('nav.paymentSetup', 'Payment & Bank Setup'), icon: Landmark },
-        { id: 'governance', label: t('nav.noticesOnly', 'Notices'), icon: Shield },
+        { id: 'finance-purposes', label: t('nav.feePurposes', 'Fee Purpose & Structures'), icon: Tags, section: 'Accounting' },
+        { id: 'finance-income-expense', label: t('nav.incomeExpense', 'Income & Expense'), icon: Wallet, section: 'Accounting' },
+        { id: 'finance-gateways', label: t('nav.paymentSetup', 'Payment & Bank Setup'), icon: Landmark, section: 'Setup' },
+        { id: 'governance', label: t('nav.noticesOnly', 'Notices'), icon: Shield, section: 'Setup' },
       ];
     }
 
@@ -136,23 +139,26 @@ export function OrgAdminDashboard() {
           id: 'user-roles-group',
           label: t('nav.userRoles', 'User & Roles'),
           icon: Users,
+          section: 'People & Directory',
           children: [
             { id: 'user-management', label: t('nav.userManagement', 'User Management') },
             { id: 'add-teacher-staff', label: t('nav.addTeacherStaff', 'Add Teacher & Staff') },
           ],
         },
-        { id: 'student-management', label: t('nav.studentManagement', 'Student Management'), icon: GraduationCap },
-        { id: 'classes', label: t('nav.classManagement', 'Class Management'), icon: Layers },
-        { id: 'sections', label: t('nav.sectionManagement', 'Section Management'), icon: LayoutGrid },
-        { id: 'subjects', label: t('nav.subjectManagement', 'Subject Management'), icon: BookOpen },
-        { id: 'teacher-assignments', label: t('nav.teacherAssignment', 'Teacher Assignment'), icon: UserCheck },
-        { id: 'sessions', label: t('nav.sessions', 'Academic Sessions'), icon: Calendar },
-        { id: 'guardians', label: t('nav.guardians', 'Guardian Links'), icon: Link2 },
+        { id: 'student-management', label: t('nav.studentManagement', 'Student Management'), icon: GraduationCap, section: 'People & Directory' },
+        { id: 'student-academic-history', label: t('nav.studentAcademicHistory', 'Student Academic History'), icon: History, section: 'People & Directory' },
+        { id: 'guardians', label: t('nav.guardians', 'Guardian Links'), icon: Link2, section: 'People & Directory' },
+        { id: 'sessions', label: t('nav.sessions', 'Academic Sessions'), icon: Calendar, section: 'Academics' },
+        { id: 'classes', label: t('nav.classManagement', 'Class Management'), icon: Layers, section: 'Academics' },
+        { id: 'sections', label: t('nav.sectionManagement', 'Section Management'), icon: LayoutGrid, section: 'Academics' },
+        { id: 'subjects', label: t('nav.subjectManagement', 'Subject Management'), icon: BookOpen, section: 'Academics' },
+        { id: 'teacher-assignments', label: t('nav.teacherAssignment', 'Teacher Assignment'), icon: UserCheck, section: 'Academics' },
         {
           id: 'exam-grading-group',
           label: t('nav.examGrading', 'Examination & Grading'),
           icon: Award,
           featured: true,
+          section: 'Exams & Learning',
           children: [
             { id: 'exam-management', label: t('nav.examManagement', 'Examination'), icon: FileSpreadsheet },
             { id: 'exam-marks', label: t('nav.markEntry', 'Mark Entry'), icon: ClipboardEdit },
@@ -161,26 +167,27 @@ export function OrgAdminDashboard() {
             { id: 'exam-promotion', label: t('nav.studentPromotion', 'Student Promotion'), icon: ArrowUpRight },
           ],
         },
-        { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList }
+        { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList, section: 'Exams & Learning' }
       );
     }
 
     if (isAdmin) {
-      items.push({ id: 'finance', label: t('nav.finance', 'Accounts & Fees'), icon: Banknote });
+      items.push({ id: 'finance', label: t('nav.finance', 'Accounts & Fees'), icon: Banknote, section: 'Administration' });
     }
 
     items.push({
       id: 'governance',
       label: t('nav.governance', 'Notices & Audit'),
       icon: Shield,
+      section: 'Administration',
     });
 
     if (isAdmin) {
-      items.push({ id: 'subscription', label: t('nav.subscription', 'Subscription'), icon: CreditCard });
+      items.push({ id: 'subscription', label: t('nav.subscription', 'Subscription'), icon: CreditCard, section: 'Administration' });
     }
 
     if (canAcademicAdminCustomize) {
-      items.push({ id: 'ui-customization', label: t('nav.uiCustomization', 'UI Customization'), icon: Palette });
+      items.push({ id: 'ui-customization', label: t('nav.uiCustomization', 'UI Customization'), icon: Palette, section: 'Administration' });
     }
 
     return items;
@@ -280,6 +287,8 @@ export function OrgAdminDashboard() {
         />
       ) : !isAccountant && activeTab === 'student-management' ? (
         <StudentManagementModule />
+      ) : !isAccountant && activeTab === 'student-academic-history' ? (
+        <StudentAcademicHistoryModule />
       ) : !isAccountant && ACADEMIC_SECTIONS.has(activeTab) ? (
         <AcademicManagement section={activeTab as AcademicSection} />
       ) : !isAccountant && EXAM_TAB_TO_VIEW[activeTab] ? (
@@ -507,6 +516,15 @@ export function OrgAdminDashboard() {
                     className="w-full px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors text-left cursor-pointer"
                   >
                     Student Management &amp; Admissions →
+                  </button>
+                )}
+                {(isAdmin || isAcademicAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('student-academic-history')}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left cursor-pointer"
+                  >
+                    Student Academic History Lookup →
                   </button>
                 )}
                 {(isAdmin || isAcademicAdmin) && (

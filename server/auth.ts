@@ -111,7 +111,7 @@ export async function createSession(
   const ttlMs = remember ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
   const expiresAt = new Date(Date.now() + ttlMs);
 
-  await execSql("DELETE FROM sessions WHERE expires_at < datetime('now')");
+  await execSql('DELETE FROM sessions WHERE expires_at < ?', [new Date().toISOString()]);
   await execSql(
     `INSERT INTO sessions (token_hash, user_id, remember, expires_at)
      VALUES (?, ?, ?, ?)`,
@@ -327,38 +327,68 @@ function verifyCsrfForCookieAuth(req: Request): boolean {
 
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { token, fromCookie } = extractTokenFromRequest(req);
-    if (!token) {
+    const extracted = extractTokenFromRequest(req);
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME] || null;
+
+    if (!extracted.token) {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
 
-    if (fromCookie && isMutatingMethod(req.method) && !verifyCsrfForCookieAuth(req)) {
-      res.status(403).json({ error: 'Cross-site request blocked' });
+    const candidates: Array<{ token: string; fromCookie: boolean }> = [
+      { token: extracted.token, fromCookie: extracted.fromCookie },
+    ];
+    if (!extracted.fromCookie && cookieToken && cookieToken !== extracted.token) {
+      candidates.push({ token: cookieToken, fromCookie: true });
+    }
+
+    let validToken: string | null = null;
+    let validUserId: number | null = null;
+    let sawExpired = false;
+
+    for (const candidate of candidates) {
+      if (candidate.fromCookie && isMutatingMethod(req.method) && !verifyCsrfForCookieAuth(req)) {
+        res.status(403).json({ error: 'Cross-site request blocked' });
+        return;
+      }
+
+      const tokenHash = hashSessionToken(candidate.token);
+      const sessionRow = await queryOne<{ user_id: number; expires_at: string }>(
+        `SELECT user_id, expires_at
+         FROM sessions
+         WHERE token_hash = ?`,
+        [tokenHash]
+      );
+
+      if (!sessionRow) {
+        continue;
+      }
+
+      if (new Date(sessionRow.expires_at).getTime() < Date.now()) {
+        await execSql('DELETE FROM sessions WHERE token_hash = ?', [tokenHash]);
+        sawExpired = true;
+        continue;
+      }
+
+      validToken = candidate.token;
+      validUserId = Number(sessionRow.user_id);
+      break;
+    }
+
+    if (!validToken || validUserId === null) {
+      if (cookieToken) {
+        clearSessionCookie(res, req);
+      }
+      res.status(401).json({ error: sawExpired ? 'Session expired' : 'Session invalid or expired' });
       return;
     }
 
-    const tokenHash = hashSessionToken(token);
-    const sessionRow = await queryOne<{ user_id: number; expires_at: string }>(
-      `SELECT user_id, expires_at
-       FROM sessions
-       WHERE token_hash = ?`,
-      [tokenHash]
-    );
-
-    if (!sessionRow) {
-      res.status(401).json({ error: 'Session invalid or expired' });
-      return;
-    }
-
-    if (new Date(sessionRow.expires_at).getTime() < Date.now()) {
-      await execSql('DELETE FROM sessions WHERE token_hash = ?', [tokenHash]);
-      res.status(401).json({ error: 'Session expired' });
-      return;
-    }
-
-    const user = await loadUserById(Number(sessionRow.user_id));
+    const user = await loadUserById(validUserId);
     if (!user) {
+      if (cookieToken) {
+        clearSessionCookie(res, req);
+      }
       res.status(401).json({ error: 'User account not found' });
       return;
     }
@@ -374,7 +404,7 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     }
 
     req.user = user;
-    req.sessionToken = token;
+    req.sessionToken = validToken;
     next();
   } catch (err) {
     console.error('Auth verification error:', err);
@@ -397,15 +427,23 @@ export function requireRole(allowedRoles: RoleName[]) {
   };
 }
 
-export function setSessionCookie(res: Response, req: Request, token: string, expiresAt: Date): void {
+export function setSessionCookie(
+  res: Response,
+  req: Request,
+  token: string,
+  expiresAt: Date,
+  remember = true
+): void {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   const maxAgeSeconds = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000));
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
-    `Max-Age=${maxAgeSeconds}`,
   ];
+  if (remember) {
+    parts.push(`Max-Age=${maxAgeSeconds}`);
+  }
   if (isHttps) {
     parts.push('Secure', 'SameSite=None', 'Partitioned');
   } else {

@@ -175,11 +175,7 @@ export function registerRoutes(app: Express): void {
         await execSql("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", [Number(existingAdmin.id)]);
         const user = await loadUserById(Number(existingAdmin.id));
         const { token, expiresAt } = await createSession(Number(existingAdmin.id), remember);
-        if (remember) {
-          setSessionCookie(res, req, token, expiresAt);
-        } else {
-          clearSessionCookie(res, req);
-        }
+        setSessionCookie(res, req, token, expiresAt, remember);
         res.json({ token, user });
         return;
       }
@@ -214,11 +210,7 @@ export function registerRoutes(app: Express): void {
 
       await execSql("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", [Number(userRow.id)]);
       const { token, expiresAt } = await createSession(Number(userRow.id), remember);
-      if (remember) {
-        setSessionCookie(res, req, token, expiresAt);
-      } else {
-        clearSessionCookie(res, req);
-      }
+      setSessionCookie(res, req, token, expiresAt, remember);
 
       res.json({ token, user: fullUser });
     } catch (err) {
@@ -1350,6 +1342,222 @@ export function registerRoutes(app: Express): void {
     } catch (err) {
       console.error('Update user failed:', err);
       res.status(500).json({ error: 'Failed to update user.' });
+    }
+  });
+
+  app.post('/api/super-admin/users/bulk-role', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const rawUserIds: unknown[] = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+      const userIds: number[] = Array.from(
+        new Set(
+          rawUserIds
+            .map((id) => Number(id))
+            .filter((id) => Number.isInteger(id) && id > 0)
+        )
+      );
+
+      if (userIds.length === 0) {
+        res.status(400).json({ error: 'Select at least one user to assign or update a role.' });
+        return;
+      }
+      if (userIds.length > 200) {
+        res.status(400).json({ error: 'Cannot update more than 200 users in a single batch.' });
+        return;
+      }
+
+      const role = sanitizeText(req.body?.role, 30) as RoleName;
+      if (!ALL_ROLES.includes(role)) {
+        res.status(400).json({ error: 'Invalid target role selected.' });
+        return;
+      }
+
+      const hasExplicitOrgId = req.body?.organizationId !== undefined && req.body?.organizationId !== '' && req.body?.organizationId !== null;
+      const requestedOrgId = hasExplicitOrgId ? Number(req.body.organizationId) : null;
+      if (hasExplicitOrgId && (!Number.isInteger(requestedOrgId) || requestedOrgId! <= 0)) {
+        res.status(400).json({ error: 'Invalid target institution selected.' });
+        return;
+      }
+
+      if (role !== 'super_admin' && requestedOrgId !== null) {
+        const orgExists = await queryOne('SELECT id FROM organizations WHERE id = ?', [requestedOrgId]);
+        if (!orgExists) {
+          res.status(404).json({ error: 'Selected target institution was not found.' });
+          return;
+        }
+      }
+
+      const nextStatus: 'active' | 'inactive' | null =
+        req.body?.status === 'active' || req.body?.status === 'inactive' ? req.body.status : null;
+      const reason = sanitizeText(req.body?.reason, 200) || 'Super Admin bulk role control';
+
+      if (userIds.includes(req.user!.id) && (role !== 'super_admin' || nextStatus === 'inactive')) {
+        res.status(400).json({ error: 'Cannot deactivate or demote your own Super Admin account.' });
+        return;
+      }
+
+      const placeholders = userIds.map(() => '?').join(', ');
+      const existingRows = await queryAll<{
+        id: number;
+        full_name: string;
+        email: string;
+        mobile: string;
+        organization_id: number | null;
+        status: string;
+        role: string | null;
+      }>(
+        `SELECT u.id, u.full_name, u.email, COALESCE(u.mobile, '') as mobile, u.organization_id, u.status, r.name as role
+         FROM users u
+         LEFT JOIN user_roles ur ON ur.user_id = u.id
+         LEFT JOIN roles r ON r.id = ur.role_id
+         WHERE u.id IN (${placeholders})`,
+        userIds
+      );
+
+      if (existingRows.length !== userIds.length) {
+        res.status(404).json({ error: 'One or more selected users were not found.' });
+        return;
+      }
+
+      if (role !== 'super_admin') {
+        const missingOrgUser = existingRows.find((u) => !(requestedOrgId ?? u.organization_id));
+        if (missingOrgUser) {
+          res.status(400).json({
+            error: `User "${missingOrgUser.full_name}" has no assigned institution. Select a target institution before assigning an institutional role.`,
+          });
+          return;
+        }
+      }
+
+      const clientIp = getClientIp(req);
+      const corrId = crypto.randomUUID().slice(0, 12);
+
+      await withTransaction(async (tx) => {
+        for (const row of existingRows) {
+          const targetOrgId = role === 'super_admin' ? null : (requestedOrgId ?? row.organization_id);
+          const effectiveStatus = nextStatus ?? row.status;
+
+          await execSql(
+            `UPDATE users
+             SET organization_id = ?, status = ?, updated_at = datetime('now')
+             WHERE id = ?`,
+            [targetOrgId, effectiveStatus, row.id],
+            tx
+          );
+
+          await setUserRole(row.id, role, tx);
+
+          if (role === 'teacher' && targetOrgId) {
+            const existingTp = await queryOne('SELECT id FROM teacher_profiles WHERE user_id = ?', [row.id], tx);
+            if (!existingTp) {
+              await execSql(
+                `INSERT INTO teacher_profiles (user_id, organization_id, employee_code, mobile)
+                 VALUES (?, ?, ?, ?)`,
+                [row.id, targetOrgId, `TCH-${row.id}`, row.mobile || ''],
+                tx
+              );
+            } else {
+              await execSql(
+                `UPDATE teacher_profiles SET organization_id = ? WHERE user_id = ?`,
+                [targetOrgId, row.id],
+                tx
+              );
+            }
+          } else if (role === 'student' && targetOrgId) {
+            const existingSp = await queryOne('SELECT id FROM student_profiles WHERE user_id = ?', [row.id], tx);
+            if (!existingSp) {
+              await execSql(
+                `INSERT INTO student_profiles (user_id, organization_id, student_code, guardian_phone)
+                 VALUES (?, ?, ?, ?)`,
+                [row.id, targetOrgId, `ST-${String(row.id).padStart(4, '0')}`, row.mobile || ''],
+                tx
+              );
+            } else {
+              await execSql(
+                `UPDATE student_profiles SET organization_id = ? WHERE user_id = ?`,
+                [targetOrgId, row.id],
+                tx
+              );
+            }
+          }
+
+          if (effectiveStatus === 'inactive') {
+            await execSql('DELETE FROM sessions WHERE user_id = ?', [row.id], tx);
+          }
+
+          if ((row.role || '') !== role) {
+            await logAuditEvent(
+              {
+                organizationId: targetOrgId,
+                actor: req.user!,
+                actionType: 'UPDATE',
+                module: 'Users',
+                entityType: 'User',
+                entityId: row.id,
+                entityLabel: `${row.full_name} (${row.email})`,
+                fieldName: 'role',
+                previousValue: row.role || 'none',
+                newValue: role,
+                reason,
+                correlationId: corrId,
+                ipAddress: clientIp,
+              },
+              tx
+            );
+          }
+
+          if (targetOrgId !== row.organization_id) {
+            await logAuditEvent(
+              {
+                organizationId: targetOrgId,
+                actor: req.user!,
+                actionType: 'UPDATE',
+                module: 'Users',
+                entityType: 'User',
+                entityId: row.id,
+                entityLabel: `${row.full_name} (${row.email})`,
+                fieldName: 'organization_id',
+                previousValue: row.organization_id ? String(row.organization_id) : 'platform',
+                newValue: targetOrgId ? String(targetOrgId) : 'platform',
+                reason,
+                correlationId: corrId,
+                ipAddress: clientIp,
+              },
+              tx
+            );
+          }
+
+          if (effectiveStatus !== row.status) {
+            await logAuditEvent(
+              {
+                organizationId: targetOrgId,
+                actor: req.user!,
+                actionType: 'STATUS_CHANGE',
+                module: 'Security',
+                entityType: 'User',
+                entityId: row.id,
+                entityLabel: `${row.full_name} (${row.email})`,
+                fieldName: 'status',
+                previousValue: row.status,
+                newValue: effectiveStatus,
+                reason,
+                correlationId: corrId,
+                ipAddress: clientIp,
+              },
+              tx
+            );
+          }
+        }
+      });
+
+      const updatedUsers = await Promise.all(userIds.map((uid) => loadUserById(uid)));
+      res.json({
+        updatedCount: userIds.length,
+        users: updatedUsers.filter(Boolean),
+        message: `Updated role to ${role.replace(/_/g, ' ')} for ${userIds.length} user(s).`,
+      });
+    } catch (err) {
+      console.error('Bulk role update failed:', err);
+      res.status(500).json({ error: 'Failed to update user roles.' });
     }
   });
 

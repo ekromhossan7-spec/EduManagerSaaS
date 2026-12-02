@@ -115,14 +115,6 @@ export const DEFAULT_PROMOTION_RULES = {
   minPercentage: 33,
   allowWithFailedSubjects: false,
   maxFailedSubjects: 0,
-  requirePublishedExam: true,
-};
-
-export const DEFAULT_PROMOTION_RULES = {
-  minGpa: 1.0,
-  minPercentage: 33,
-  allowWithFailedSubjects: false,
-  maxFailedSubjects: 0,
   requirePublishedExam: false,
 };
 
@@ -230,7 +222,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v9_2026_12_02';
+const SCHEMA_VERSION = 'v10_2026_12_02';
 
 let initPromise: Promise<void> | null = null;
 
@@ -672,7 +664,8 @@ export async function initializeDatabase(): Promise<void> {
         is_override INTEGER NOT NULL DEFAULT 0,
         override_reason TEXT DEFAULT '',
         processed_by_user_id INTEGER DEFAULT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT ''
       );
 
       CREATE TABLE IF NOT EXISTS assignments (
@@ -1132,6 +1125,7 @@ export async function initializeDatabase(): Promise<void> {
         ['is_override', 'INTEGER NOT NULL DEFAULT 0'],
         ['override_reason', "TEXT DEFAULT ''"],
         ['processed_by_user_id', 'INTEGER DEFAULT NULL'],
+        ['updated_at', "TEXT DEFAULT ''"],
       ]),
       ensureColumns('student_fee_dues', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
@@ -1264,6 +1258,30 @@ export async function initializeDatabase(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_financial_entries_org_date ON financial_entries(organization_id, entry_type, entry_date);
       CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(organization_id, entry_date);
       CREATE INDEX IF NOT EXISTS idx_platform_ann_targets_org ON platform_announcement_targets(organization_id);
+    `);
+
+    await db.executeMultiple(`
+      UPDATE promotion_records
+      SET
+        from_session_id = COALESCE(
+          from_session_id,
+          (SELECT pb.from_session_id FROM promotion_batches pb WHERE pb.id = promotion_records.batch_id)
+        ),
+        to_session_id = COALESCE(
+          to_session_id,
+          (SELECT pb.to_session_id FROM promotion_batches pb WHERE pb.id = promotion_records.batch_id)
+        )
+      WHERE from_session_id IS NULL OR to_session_id IS NULL;
+
+      DELETE FROM promotion_records
+      WHERE id NOT IN (
+        SELECT MAX(id)
+        FROM promotion_records
+        GROUP BY organization_id, student_user_id, from_session_id, to_session_id
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_promo_records_unique_transition
+        ON promotion_records(organization_id, student_user_id, from_session_id, to_session_id);
     `);
 
     await seedReferenceData();

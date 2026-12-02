@@ -96,6 +96,7 @@ export async function recalculateExamResults(
        FROM student_profiles sp
        JOIN users u ON u.id = sp.user_id
        WHERE sp.organization_id = ? AND sp.class_id = ? AND u.status = 'active'
+         AND (sp.session_id IS NULL OR sp.session_id = ?)
          AND (? IS NULL OR sp.section_id = ?)
          AND NOT EXISTS (
            SELECT 1 FROM student_enrollments se2
@@ -112,6 +113,7 @@ export async function recalculateExamResults(
       examSectionId,
       orgId,
       exam.class_id,
+      exam.session_id,
       examSectionId,
       examSectionId,
       exam.session_id,
@@ -520,6 +522,11 @@ export function registerExamRoutes(app: Express): void {
     try {
       const orgId = req.user!.organizationId!;
       const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid examination ID.' });
+        return;
+      }
+
       const existing = await queryOne<Record<string, unknown>>(
         'SELECT * FROM examinations WHERE id = ? AND organization_id = ?',
         [id, orgId]
@@ -530,10 +537,56 @@ export function registerExamRoutes(app: Express): void {
       }
 
       const name = req.body?.name !== undefined ? sanitizeText(req.body.name, 120) : String(existing.name);
+      if (!name) {
+        res.status(400).json({ error: 'Examination name is required.' });
+        return;
+      }
       const category = req.body?.category !== undefined ? sanitizeText(req.body.category, 40) : String(existing.category);
       const deliveryRaw = req.body?.deliveryMode !== undefined ? sanitizeText(req.body.deliveryMode, 20).toLowerCase() : String(existing.delivery_mode || 'offline');
       const deliveryMode = ['offline', 'online', 'hybrid'].includes(deliveryRaw) ? deliveryRaw : String(existing.delivery_mode || 'offline');
+
+      let sessionId = Number(existing.session_id);
+      let classId = Number(existing.class_id);
+      const requestedSessionId = req.body?.sessionId !== undefined ? Number(req.body.sessionId) : sessionId;
+      const requestedClassId = req.body?.classId !== undefined ? Number(req.body.classId) : classId;
+
+      if (requestedSessionId !== sessionId || requestedClassId !== classId) {
+        const [marksCnt, resultsCnt, attemptsCnt] = await Promise.all([
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM marks WHERE examination_id = ? AND organization_id = ?', [id, orgId]),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM results WHERE examination_id = ? AND organization_id = ?', [id, orgId]),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM online_exam_attempts WHERE examination_id = ? AND organization_id = ?', [id, orgId]),
+        ]);
+        const hasAcademicData = Number(marksCnt?.c || 0) + Number(resultsCnt?.c || 0) + Number(attemptsCnt?.c || 0) > 0;
+        if (hasAcademicData) {
+          res.status(409).json({
+            error: 'Session and Class cannot be changed after student marks, results, or online attempts exist. Other exam details remain editable.',
+          });
+          return;
+        }
+        const [sesOk, clsOk] = await Promise.all([
+          queryOne('SELECT id FROM academic_sessions WHERE id = ? AND organization_id = ?', [requestedSessionId, orgId]),
+          queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [requestedClassId, orgId]),
+        ]);
+        if (!sesOk || !clsOk) {
+          res.status(400).json({ error: 'Selected academic session or class does not belong to your institution.' });
+          return;
+        }
+        sessionId = requestedSessionId;
+        classId = requestedClassId;
+      }
+
       const sectionId = req.body?.sectionId !== undefined ? (req.body.sectionId ? Number(req.body.sectionId) : null) : (existing.section_id ? Number(existing.section_id) : null);
+      if (sectionId !== null) {
+        const secOk = await queryOne(
+          'SELECT id FROM sections WHERE id = ? AND class_id = ? AND organization_id = ?',
+          [sectionId, classId, orgId]
+        );
+        if (!secOk) {
+          res.status(400).json({ error: 'Selected section does not belong to the selected class.' });
+          return;
+        }
+      }
+
       const onlineDurationMinutes = req.body?.onlineDurationMinutes !== undefined
         ? Math.max(5, Math.min(360, Number(req.body.onlineDurationMinutes) || 60))
         : Number(existing.online_duration_minutes ?? 60);
@@ -547,32 +600,59 @@ export function registerExamRoutes(app: Express): void {
       const endDate = req.body?.endDate !== undefined ? sanitizeText(req.body.endDate, 20) : String(existing.end_date || '');
       const resultPublishDate = req.body?.resultPublishDate !== undefined ? sanitizeText(req.body.resultPublishDate, 20) : String(existing.result_publish_date || '');
       const weightage = req.body?.weightage !== undefined ? Number(req.body.weightage) : Number(existing.weightage);
+      if (!Number.isFinite(weightage) || weightage <= 0 || weightage > 100) {
+        res.status(400).json({ error: 'Weightage must be between 1 and 100.' });
+        return;
+      }
       const status = req.body?.status === 'disabled' || req.body?.status === 'active' ? req.body.status : String(existing.status);
 
-      await execSql(
-        `UPDATE examinations
-         SET name = ?, category = ?, delivery_mode = ?, section_id = ?, online_duration_minutes = ?,
-             online_instructions = ?, is_online_published = ?,
-             start_date = ?, end_date = ?, result_publish_date = ?, weightage = ?, status = ?
-         WHERE id = ? AND organization_id = ?`,
-        [
-          name,
-          category,
-          deliveryMode,
-          sectionId,
-          onlineDurationMinutes,
-          onlineInstructions,
-          isOnlinePublished,
-          startDate,
-          endDate,
-          resultPublishDate,
-          weightage,
-          status,
-          id,
-          orgId,
-        ]
-      );
-      res.json({ examination: await queryOne('SELECT * FROM examinations WHERE id = ?', [id]), message: 'Examination updated.' });
+      await withTransaction(async (tx) => {
+        await execSql(
+          `UPDATE examinations
+           SET session_id = ?, class_id = ?, name = ?, category = ?, delivery_mode = ?, section_id = ?, online_duration_minutes = ?,
+               online_instructions = ?, is_online_published = ?,
+               start_date = ?, end_date = ?, result_publish_date = ?, weightage = ?, status = ?
+           WHERE id = ? AND organization_id = ?`,
+          [
+            sessionId,
+            classId,
+            name,
+            category,
+            deliveryMode,
+            sectionId,
+            onlineDurationMinutes,
+            onlineInstructions,
+            isOnlinePublished,
+            startDate,
+            endDate,
+            resultPublishDate,
+            weightage,
+            status,
+            id,
+            orgId,
+          ],
+          tx
+        );
+
+        await logAuditEvent({
+          organizationId: orgId,
+          actor: req.user!,
+          actionType: 'UPDATE',
+          module: 'Examination',
+          entityType: 'Examination',
+          entityId: id,
+          entityLabel: name,
+          fieldName: 'metadata',
+          previousValue: `${String(existing.name)} (${String(existing.approval_status)})`,
+          newValue: `${name} (${String(existing.approval_status)}, ${status})`,
+          reason: sanitizeText(req.body?.reason, 160) || 'Updated examination configuration',
+        }, tx);
+      });
+
+      res.json({
+        examination: await queryOne('SELECT * FROM examinations WHERE id = ? AND organization_id = ?', [id, orgId]),
+        message: 'Examination updated successfully.',
+      });
     } catch (err) {
       console.error('Update examination failed:', err);
       res.status(500).json({ error: 'Failed to update examination.' });
@@ -583,17 +663,66 @@ export function registerExamRoutes(app: Express): void {
     try {
       const orgId = req.user!.organizationId!;
       const id = Number(req.params.id);
-      const exam = await queryOne<{ approval_status: string }>('SELECT approval_status FROM examinations WHERE id = ? AND organization_id = ?', [id, orgId]);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid examination ID.' });
+        return;
+      }
+
+      const exam = await queryOne<{ id: number; name: string; approval_status: string }>(
+        'SELECT id, name, approval_status FROM examinations WHERE id = ? AND organization_id = ?',
+        [id, orgId]
+      );
       if (!exam) {
         res.status(404).json({ error: 'Examination not found.' });
         return;
       }
-      if (exam.approval_status === 'published') {
-        res.status(409).json({ error: 'Published examinations cannot be deleted.' });
-        return;
-      }
-      await execSql('DELETE FROM examinations WHERE id = ? AND organization_id = ?', [id, orgId]);
-      res.json({ message: 'Examination deleted.' });
+
+      await withTransaction(async (tx) => {
+        // Preserve promotion snapshot scores/GPAs/decisions while detaching the deleted exam FK/reference
+        await execSql(
+          'UPDATE promotion_records SET examination_id = NULL WHERE examination_id = ? AND organization_id = ?',
+          [id, orgId],
+          tx
+        );
+        await execSql(
+          'UPDATE promotion_batches SET examination_id = NULL WHERE examination_id = ? AND organization_id = ?',
+          [id, orgId],
+          tx
+        );
+
+        // Cleanly remove exam-scoped child data so no broken references remain
+        await execSql(
+          `DELETE FROM online_exam_answers
+           WHERE organization_id = ? AND attempt_id IN (
+             SELECT id FROM online_exam_attempts WHERE examination_id = ? AND organization_id = ?
+           )`,
+          [orgId, id, orgId],
+          tx
+        );
+        await execSql('DELETE FROM online_exam_attempts WHERE examination_id = ? AND organization_id = ?', [id, orgId], tx);
+        await execSql('DELETE FROM online_exam_questions WHERE examination_id = ? AND organization_id = ?', [id, orgId], tx);
+        await execSql('DELETE FROM result_revisions WHERE examination_id = ? AND organization_id = ?', [id, orgId], tx);
+        await execSql('DELETE FROM results WHERE examination_id = ? AND organization_id = ?', [id, orgId], tx);
+        await execSql('DELETE FROM marks WHERE examination_id = ? AND organization_id = ?', [id, orgId], tx);
+        await execSql('DELETE FROM examination_subjects WHERE examination_id = ? AND organization_id = ?', [id, orgId], tx);
+        await execSql('DELETE FROM examinations WHERE id = ? AND organization_id = ?', [id, orgId], tx);
+
+        await logAuditEvent({
+          organizationId: orgId,
+          actor: req.user!,
+          actionType: 'DELETE',
+          module: 'Examination',
+          entityType: 'Examination',
+          entityId: id,
+          entityLabel: exam.name,
+          fieldName: 'examination',
+          previousValue: `${exam.name} (${exam.approval_status})`,
+          newValue: 'deleted',
+          reason: sanitizeText(req.body?.reason, 160) || 'Deleted examination record',
+        }, tx);
+      });
+
+      res.json({ message: `Examination "${exam.name}" deleted cleanly while preserving academic progression records.` });
     } catch (err) {
       console.error('Delete exam failed:', err);
       res.status(500).json({ error: 'Failed to delete examination.' });
@@ -1807,6 +1936,7 @@ export function registerExamRoutes(app: Express): void {
       if (examIds.length > 0 && studentIds.length > 0) {
         const ePl = examIds.map(() => '?').join(',');
         const sPl = studentIds.map(() => '?').join(',');
+        const onlyPublishedMarks = role === 'student' || role === 'guardian' ? " AND m.status = 'published'" : '';
         const rows = await queryAll<Record<string, unknown>>(
           `SELECT
              m.examination_id, m.student_user_id, m.subject_id, m.obtained_marks,
@@ -1816,7 +1946,7 @@ export function registerExamRoutes(app: Express): void {
            FROM marks m
            JOIN subjects sub ON sub.id = m.subject_id
            LEFT JOIN examination_subjects es ON es.examination_id = m.examination_id AND es.subject_id = m.subject_id
-           WHERE m.organization_id = ? AND m.examination_id IN (${ePl}) AND m.student_user_id IN (${sPl})
+           WHERE m.organization_id = ? AND m.examination_id IN (${ePl}) AND m.student_user_id IN (${sPl})${onlyPublishedMarks}
            ORDER BY sub.name ASC`,
           [orgId, ...examIds, ...studentIds]
         );
@@ -2028,6 +2158,7 @@ export function registerExamRoutes(app: Express): void {
       const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
       const classId = req.query.classId ? Number(req.query.classId) : null;
       const examinationId = req.query.examinationId ? Number(req.query.examinationId) : null;
+      const subjectId = req.query.subjectId ? Number(req.query.subjectId) : null;
 
       const [organization, student, settings] = await Promise.all([
         queryOne('SELECT id, name, code, email, phone, address, logo_url FROM organizations WHERE id = ?', [orgId]),
@@ -2080,10 +2211,39 @@ export function registerExamRoutes(app: Express): void {
         classMap.set(Number(row.class_id), String(row.class_name));
       }
 
+      const allExamIds = allPublished.map((f) => Number(f.examination_id));
+      const availableSubjectsMap = new Map<number, { id: number; name: string; code: string }>();
+      const examSubjectSet = new Map<number, Set<number>>();
+
+      if (allExamIds.length > 0) {
+        const allPl = allExamIds.map(() => '?').join(',');
+        const examSubs = await queryAll<{ examination_id: number; subject_id: number; name: string; code: string }>(
+          `SELECT es.examination_id, es.subject_id, sub.name, sub.code
+           FROM examination_subjects es
+           JOIN subjects sub ON sub.id = es.subject_id
+           WHERE es.organization_id = ? AND es.examination_id IN (${allPl})
+           ORDER BY sub.name ASC`,
+          [orgId, ...allExamIds]
+        );
+        for (const srow of examSubs) {
+          const eid = Number(srow.examination_id);
+          const sid = Number(srow.subject_id);
+          if (!examSubjectSet.has(eid)) examSubjectSet.set(eid, new Set());
+          examSubjectSet.get(eid)!.add(sid);
+          if (!availableSubjectsMap.has(sid)) {
+            availableSubjectsMap.set(sid, { id: sid, name: String(srow.name), code: String(srow.code) });
+          }
+        }
+      }
+
       const filtered = allPublished.filter((row) => {
         if (sessionId && Number(row.session_id) !== sessionId) return false;
         if (classId && Number(row.class_id) !== classId) return false;
         if (examinationId && Number(row.examination_id) !== examinationId) return false;
+        if (subjectId) {
+          const subs = examSubjectSet.get(Number(row.examination_id));
+          if (!subs || !subs.has(subjectId)) return false;
+        }
         return true;
       });
 
@@ -2100,7 +2260,11 @@ export function registerExamRoutes(app: Express): void {
              m.theory_marks, m.practical_marks, COALESCE(m.source_type, 'manual') as source_type
            FROM examination_subjects es
            JOIN subjects sub ON sub.id = es.subject_id
-           LEFT JOIN marks m ON m.examination_id = es.examination_id AND m.subject_id = es.subject_id AND m.student_user_id = ? AND m.organization_id = es.organization_id
+           LEFT JOIN marks m ON m.examination_id = es.examination_id
+             AND m.subject_id = es.subject_id
+             AND m.student_user_id = ?
+             AND m.organization_id = es.organization_id
+             AND m.status = 'published'
            WHERE es.organization_id = ? AND es.examination_id IN (${pl})
            ORDER BY sub.name ASC`,
           [studentId, orgId, ...examIds]
@@ -2130,6 +2294,7 @@ export function registerExamRoutes(app: Express): void {
         enableMeritRank: settings.enableMeritRank,
         availableSessions: Array.from(sessionMap.entries()).map(([id, name]) => ({ id, name })),
         availableClasses: Array.from(classMap.entries()).map(([id, name]) => ({ id, name })),
+        availableSubjects: Array.from(availableSubjectsMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
         marksheets: filtered.map((m) => ({
           ...m,
           subject_marks: subjectMarksByExam[Number(m.examination_id)] || [],
@@ -2138,6 +2303,21 @@ export function registerExamRoutes(app: Express): void {
     } catch (err) {
       console.error('Student marksheets failed:', err);
       res.status(500).json({ error: 'Failed to load student marksheets.' });
+    }
+  });
+
+  app.get('/api/student/academic-history', requireAuth, requireRole(['student']), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const history = await buildStudentAcademicHistory(orgId, req.user!.id, false);
+      if (!history) {
+        res.status(404).json({ error: 'Student academic record not found.' });
+        return;
+      }
+      res.json(history);
+    } catch (err) {
+      console.error('Student academic history failed:', err);
+      res.status(500).json({ error: 'Failed to load academic history.' });
     }
   });
 
@@ -2519,4 +2699,445 @@ export function registerExamRoutes(app: Express): void {
       res.status(500).json({ error: 'Failed to evaluate submission.' });
     }
   });
+}
+
+export async function buildStudentAcademicHistory(
+  orgId: number,
+  studentUserId: number,
+  includeUnpublishedForAdmin: boolean
+): Promise<Record<string, unknown> | null> {
+  const [organization, settings, studentRow] = await Promise.all([
+    queryOne('SELECT id, name, code, email, phone, address, logo_url, currency FROM organizations WHERE id = ?', [orgId]),
+    getInstitutionSettings(orgId),
+    queryOne<Record<string, unknown>>(
+      `SELECT u.id, u.full_name, u.email, u.status, u.created_at,
+              sp.student_code, sp.admission_number, sp.roll_number, sp.full_name_en,
+              sp.admission_date, sp.enrollment_date, sp.academic_status, sp.admission_status,
+              sp.is_archived, sp.father_name, sp.mother_name, sp.guardian_name, sp.guardian_phone,
+              sp.date_of_birth, sp.gender, sp.photo_url,
+              sp.session_id as current_session_id, sp.class_id as current_class_id, sp.section_id as current_section_id,
+              ses.name as current_session_name, c.name as current_class_name, c.code as current_class_code,
+              sec.name as current_section_name
+       FROM users u
+       JOIN student_profiles sp ON sp.user_id = u.id
+       LEFT JOIN academic_sessions ses ON ses.id = sp.session_id
+       LEFT JOIN classes c ON c.id = sp.class_id
+       LEFT JOIN sections sec ON sec.id = sp.section_id
+       WHERE u.id = ? AND u.organization_id = ? AND sp.organization_id = ?`,
+      [studentUserId, orgId, orgId]
+    ),
+  ]);
+
+  if (!studentRow) return null;
+
+  const resultVisibilityClause = includeUnpublishedForAdmin
+    ? ''
+    : " AND r.status = 'published' AND e.approval_status = 'published'";
+  const markVisibilityClause = includeUnpublishedForAdmin ? '' : " AND m.status = 'published'";
+
+  const [enrollments, promotions, rawResults] = await Promise.all([
+    queryAll<Record<string, unknown>>(
+      `SELECT se.*,
+              ses.name as session_name, ses.start_date, ses.end_date, ses.status as session_status,
+              c.name as class_name, c.code as class_code,
+              sec.name as section_name
+       FROM student_enrollments se
+       JOIN academic_sessions ses ON ses.id = se.session_id
+       JOIN classes c ON c.id = se.class_id
+       LEFT JOIN sections sec ON sec.id = se.section_id
+       WHERE se.student_user_id = ? AND se.organization_id = ?
+       ORDER BY ses.start_date ASC, se.id ASC`,
+      [studentUserId, orgId]
+    ),
+    queryAll<Record<string, unknown>>(
+      `SELECT pr.*,
+              COALESCE(pr.from_session_id, pb.from_session_id) as eff_from_session_id,
+              COALESCE(pr.to_session_id, pb.to_session_id) as eff_to_session_id,
+              COALESCE(pr.examination_id, pb.examination_id) as eff_examination_id,
+              fs.name as from_session_name, fs.start_date as from_start_date, fs.end_date as from_end_date, fs.status as from_session_status,
+              ts.name as to_session_name, ts.start_date as to_start_date, ts.end_date as to_end_date, ts.status as to_session_status,
+              fc.name as from_class_name, fc.code as from_class_code,
+              tc.name as to_class_name, tc.code as to_class_code,
+              fsec.name as from_section_name, tsec.name as to_section_name,
+              ex.name as examination_name,
+              COALESCE(proc.full_name, bproc.full_name, '') as processed_by_name,
+              COALESCE(pr.updated_at, pr.created_at) as decided_at
+       FROM promotion_records pr
+       JOIN promotion_batches pb ON pb.id = pr.batch_id
+       LEFT JOIN academic_sessions fs ON fs.id = COALESCE(pr.from_session_id, pb.from_session_id)
+       LEFT JOIN academic_sessions ts ON ts.id = COALESCE(pr.to_session_id, pb.to_session_id)
+       JOIN classes fc ON fc.id = pr.from_class_id
+       JOIN classes tc ON tc.id = pr.to_class_id
+       LEFT JOIN sections fsec ON fsec.id = pr.from_section_id
+       LEFT JOIN sections tsec ON tsec.id = pr.to_section_id
+       LEFT JOIN examinations ex ON ex.id = COALESCE(pr.examination_id, pb.examination_id)
+       LEFT JOIN users proc ON proc.id = pr.processed_by_user_id
+       LEFT JOIN users bproc ON bproc.id = pb.processed_by_user_id
+       WHERE pr.student_user_id = ? AND pr.organization_id = ? AND pb.status != 'reversed'
+       ORDER BY COALESCE(fs.start_date, '') ASC, pr.id ASC`,
+      [studentUserId, orgId]
+    ),
+    queryAll<Record<string, unknown>>(
+      `SELECT r.*,
+              e.name as examination_name,
+              e.category as examination_category,
+              e.delivery_mode,
+              e.weightage as examination_weightage,
+              e.approval_status as exam_approval_status,
+              e.class_id,
+              e.session_id,
+              COALESCE(r.published_at, e.published_at) as published_at,
+              c.name as class_name,
+              c.code as class_code,
+              ses.name as session_name,
+              ses.start_date as session_start_date,
+              ses.end_date as session_end_date,
+              ses.status as session_status,
+              sec.name as section_name,
+              COALESCE(NULLIF(r.roll_number_snapshot, ''), NULLIF(se.roll_number, ''), sp.roll_number) as roll_number,
+              sp.student_code,
+              sp.admission_number,
+              u.full_name as student_name
+       FROM results r
+       JOIN examinations e ON e.id = r.examination_id
+       JOIN classes c ON c.id = e.class_id
+       JOIN academic_sessions ses ON ses.id = e.session_id
+       JOIN users u ON u.id = r.student_user_id
+       LEFT JOIN student_profiles sp ON sp.user_id = r.student_user_id
+       LEFT JOIN student_enrollments se ON se.student_user_id = r.student_user_id AND se.session_id = e.session_id AND se.organization_id = r.organization_id
+       LEFT JOIN sections sec ON sec.id = COALESCE(r.section_id, se.section_id, sp.section_id)
+       WHERE r.organization_id = ? AND r.student_user_id = ?${resultVisibilityClause}
+       ORDER BY ses.start_date ASC, e.id ASC`,
+      [orgId, studentUserId]
+    ),
+  ]);
+
+  const examIds = rawResults.map((r) => Number(r.examination_id));
+  const subjectMarksByExam: Record<number, Array<Record<string, unknown>>> = {};
+
+  if (examIds.length > 0) {
+    const pl = examIds.map(() => '?').join(',');
+    const markRows = await queryAll<Record<string, unknown>>(
+      `SELECT es.examination_id, es.subject_id, es.full_marks, es.pass_marks,
+              es.theory_full_marks, es.practical_full_marks, es.has_practical,
+              sub.name as subject_name, sub.code as subject_code,
+              COALESCE(m.obtained_marks, 0) as obtained_marks,
+              m.theory_marks, m.practical_marks, COALESCE(m.source_type, 'manual') as source_type
+       FROM examination_subjects es
+       JOIN subjects sub ON sub.id = es.subject_id
+       LEFT JOIN marks m ON m.examination_id = es.examination_id
+         AND m.subject_id = es.subject_id
+         AND m.student_user_id = ?
+         AND m.organization_id = es.organization_id${markVisibilityClause}
+       WHERE es.organization_id = ? AND es.examination_id IN (${pl})
+       ORDER BY sub.name ASC`,
+      [studentUserId, orgId, ...examIds]
+    );
+    for (const row of markRows) {
+      const full = Number(row.full_marks || 100);
+      const pass = Number(row.pass_marks || 33);
+      const obtained = Number(row.obtained_marks || 0);
+      const pct = full > 0 ? (obtained / full) * 100 : 0;
+      const passedSub = obtained >= pass;
+      const ev = passedSub ? evaluateGrade(pct, settings.gradingScale) : { grade: 'F', gpa: 0.0 };
+      const eid = Number(row.examination_id);
+      if (!subjectMarksByExam[eid]) subjectMarksByExam[eid] = [];
+      subjectMarksByExam[eid].push({
+        ...row,
+        subject_grade: ev.grade,
+        subject_gpa: ev.gpa,
+        subject_pass_fail: passedSub ? 'Pass' : 'Fail',
+      });
+    }
+  }
+
+  const enrichedResults: Array<Record<string, unknown>> = rawResults.map((r) => ({
+    ...r,
+    subject_marks: subjectMarksByExam[Number(r.examination_id)] || [],
+  }));
+
+  type TimelineNode = {
+    key: string;
+    session_id: number | null;
+    session_name: string;
+    start_date: string;
+    end_date: string;
+    session_status: string;
+    class_id: number | null;
+    class_name: string;
+    class_code: string;
+    section_id: number | null;
+    section_name: string | null;
+    roll_number: string;
+    academic_status: string;
+    entry_event: string;
+    is_current: boolean;
+    is_initial_admission: boolean;
+    promotion_decision: Record<string, unknown> | null;
+    examinations: Array<Record<string, unknown>>;
+  };
+
+  const nodesMap = new Map<string, TimelineNode>();
+
+  for (const en of enrollments) {
+    const sid = Number(en.session_id);
+    const key = `session:${sid}`;
+    nodesMap.set(key, {
+      key,
+      session_id: sid,
+      session_name: String(en.session_name || ''),
+      start_date: String(en.start_date || ''),
+      end_date: String(en.end_date || ''),
+      session_status: String(en.session_status || 'active'),
+      class_id: en.class_id ? Number(en.class_id) : null,
+      class_name: String(en.class_name || 'Unassigned'),
+      class_code: String(en.class_code || ''),
+      section_id: en.section_id ? Number(en.section_id) : null,
+      section_name: en.section_name ? String(en.section_name) : null,
+      roll_number: String(en.roll_number || ''),
+      academic_status: String(en.status || 'active'),
+      entry_event: 'Enrolled',
+      is_current: Number(studentRow.current_session_id || 0) === sid,
+      is_initial_admission: false,
+      promotion_decision: null,
+      examinations: [],
+    });
+  }
+
+  const incomingByToSession = new Map<number, Record<string, unknown>>();
+  for (const pr of promotions) {
+    const fromSid = Number(pr.eff_from_session_id);
+    const toSid = Number(pr.eff_to_session_id);
+    const fromKey = `session:${fromSid}`;
+    const toKey = `session:${toSid}`;
+
+    if (!nodesMap.has(fromKey)) {
+      nodesMap.set(fromKey, {
+        key: fromKey,
+        session_id: fromSid,
+        session_name: String(pr.from_session_name || ''),
+        start_date: String(pr.from_start_date || ''),
+        end_date: String(pr.from_end_date || ''),
+        session_status: String(pr.from_session_status || 'closed'),
+        class_id: Number(pr.from_class_id),
+        class_name: String(pr.from_class_name || ''),
+        class_code: String(pr.from_class_code || ''),
+        section_id: pr.from_section_id ? Number(pr.from_section_id) : null,
+        section_name: pr.from_section_name ? String(pr.from_section_name) : null,
+        roll_number: String(studentRow.roll_number || ''),
+        academic_status: String(pr.decision || 'promoted'),
+        entry_event: 'Enrolled',
+        is_current: Number(studentRow.current_session_id || 0) === fromSid,
+        is_initial_admission: false,
+        promotion_decision: null,
+        examinations: [],
+      });
+    }
+
+    const fromNode = nodesMap.get(fromKey)!;
+    fromNode.promotion_decision = {
+      id: Number(pr.id),
+      decision: String(pr.decision || 'promoted'),
+      from_session_id: fromSid,
+      from_session_name: String(pr.from_session_name || ''),
+      to_session_id: toSid,
+      to_session_name: String(pr.to_session_name || ''),
+      from_class_id: Number(pr.from_class_id),
+      from_class_name: String(pr.from_class_name || ''),
+      to_class_id: Number(pr.to_class_id),
+      to_class_name: String(pr.to_class_name || ''),
+      from_section_name: pr.from_section_name ? String(pr.from_section_name) : null,
+      to_section_name: pr.to_section_name ? String(pr.to_section_name) : null,
+      to_roll_number: String(pr.to_roll_number || ''),
+      examination_id: pr.eff_examination_id ? Number(pr.eff_examination_id) : null,
+      examination_name: pr.examination_name ? String(pr.examination_name) : null,
+      total_obtained: pr.total_obtained !== null && pr.total_obtained !== undefined ? Number(pr.total_obtained) : null,
+      percentage: pr.percentage !== null && pr.percentage !== undefined ? Number(pr.percentage) : null,
+      gpa: pr.gpa !== null && pr.gpa !== undefined ? Number(pr.gpa) : null,
+      grade: String(pr.grade || ''),
+      pass_fail: String(pr.pass_fail || ''),
+      is_override: Number(pr.is_override || 0),
+      override_reason: String(pr.override_reason || ''),
+      processed_by_name: String(pr.processed_by_name || ''),
+      decided_at: String(pr.decided_at || ''),
+    };
+
+    const decisionStr = String(pr.decision || 'promoted');
+    if (decisionStr === 'promoted' || decisionStr === 'repeated') {
+      incomingByToSession.set(toSid, pr);
+      if (!nodesMap.has(toKey)) {
+        nodesMap.set(toKey, {
+          key: toKey,
+          session_id: toSid,
+          session_name: String(pr.to_session_name || ''),
+          start_date: String(pr.to_start_date || ''),
+          end_date: String(pr.to_end_date || ''),
+          session_status: String(pr.to_session_status || 'active'),
+          class_id: Number(pr.to_class_id),
+          class_name: String(pr.to_class_name || ''),
+          class_code: String(pr.to_class_code || ''),
+          section_id: pr.to_section_id ? Number(pr.to_section_id) : null,
+          section_name: pr.to_section_name ? String(pr.to_section_name) : null,
+          roll_number: String(pr.to_roll_number || ''),
+          academic_status: Number(studentRow.current_session_id || 0) === toSid
+            ? String(studentRow.academic_status || 'active')
+            : 'active',
+          entry_event: 'Enrolled',
+          is_current: Number(studentRow.current_session_id || 0) === toSid,
+          is_initial_admission: false,
+          promotion_decision: null,
+          examinations: [],
+        });
+      }
+    }
+  }
+
+  for (const resRow of enrichedResults) {
+    const sid = Number(resRow.session_id);
+    const key = `session:${sid}`;
+    if (!nodesMap.has(key)) {
+      nodesMap.set(key, {
+        key,
+        session_id: sid,
+        session_name: String(resRow.session_name || ''),
+        start_date: String(resRow.session_start_date || ''),
+        end_date: String(resRow.session_end_date || ''),
+        session_status: String(resRow.session_status || 'active'),
+        class_id: Number(resRow.class_id),
+        class_name: String(resRow.class_name || ''),
+        class_code: String(resRow.class_code || ''),
+        section_id: resRow.section_id ? Number(resRow.section_id) : null,
+        section_name: resRow.section_name ? String(resRow.section_name) : null,
+        roll_number: String(resRow.roll_number || ''),
+        academic_status: Number(studentRow.current_session_id || 0) === sid
+          ? String(studentRow.academic_status || 'active')
+          : 'completed',
+        entry_event: 'Enrolled',
+        is_current: Number(studentRow.current_session_id || 0) === sid,
+        is_initial_admission: false,
+        promotion_decision: null,
+        examinations: [],
+      });
+    }
+    nodesMap.get(key)!.examinations.push(resRow);
+  }
+
+  // Ensure current profile session/class is represented even if no enrollment row was backfilled
+  if (studentRow.current_session_id) {
+    const curKey = `session:${Number(studentRow.current_session_id)}`;
+    if (!nodesMap.has(curKey) && studentRow.current_class_id) {
+      nodesMap.set(curKey, {
+        key: curKey,
+        session_id: Number(studentRow.current_session_id),
+        session_name: String(studentRow.current_session_name || 'Current Session'),
+        start_date: String(studentRow.admission_date || studentRow.enrollment_date || ''),
+        end_date: '',
+        session_status: 'active',
+        class_id: Number(studentRow.current_class_id),
+        class_name: String(studentRow.current_class_name || 'Unassigned'),
+        class_code: String(studentRow.current_class_code || ''),
+        section_id: studentRow.current_section_id ? Number(studentRow.current_section_id) : null,
+        section_name: studentRow.current_section_name ? String(studentRow.current_section_name) : null,
+        roll_number: String(studentRow.roll_number || ''),
+        academic_status: String(studentRow.academic_status || 'active'),
+        entry_event: 'Admitted',
+        is_current: true,
+        is_initial_admission: false,
+        promotion_decision: null,
+        examinations: [],
+      });
+    }
+  } else if (nodesMap.size === 0 && studentRow.current_class_id) {
+    nodesMap.set('current', {
+      key: 'current',
+      session_id: null,
+      session_name: 'Current Academic Session',
+      start_date: String(studentRow.admission_date || studentRow.enrollment_date || ''),
+      end_date: '',
+      session_status: 'active',
+      class_id: Number(studentRow.current_class_id),
+      class_name: String(studentRow.current_class_name || 'Unassigned'),
+      class_code: String(studentRow.current_class_code || ''),
+      section_id: studentRow.current_section_id ? Number(studentRow.current_section_id) : null,
+      section_name: studentRow.current_section_name ? String(studentRow.current_section_name) : null,
+      roll_number: String(studentRow.roll_number || ''),
+      academic_status: String(studentRow.academic_status || 'active'),
+      entry_event: 'Admitted',
+      is_current: true,
+      is_initial_admission: true,
+      promotion_decision: null,
+      examinations: [],
+    });
+  }
+
+  const timeline = Array.from(nodesMap.values()).sort((a, b) => {
+    if (a.start_date && b.start_date && a.start_date !== b.start_date) {
+      return a.start_date.localeCompare(b.start_date);
+    }
+    return (a.session_id || 0) - (b.session_id || 0);
+  });
+
+  for (let i = 0; i < timeline.length; i++) {
+    const node = timeline[i];
+    if (i === 0) {
+      node.is_initial_admission = true;
+      node.entry_event = 'Admitted';
+    } else if (node.session_id && incomingByToSession.has(node.session_id)) {
+      const inc = incomingByToSession.get(node.session_id)!;
+      const dec = String(inc.decision || 'promoted');
+      node.entry_event =
+        dec === 'repeated'
+          ? `Repeated (${String(inc.from_class_name || node.class_name)})`
+          : `Promoted from ${String(inc.from_class_name || 'previous class')}`;
+    } else {
+      node.entry_event = 'Enrolled';
+    }
+  }
+
+  // Ensure current node reflects final student academic status if graduated/transferred/withdrawn
+  if (timeline.length > 0 && !timeline.some((t) => t.is_current)) {
+    timeline[timeline.length - 1].is_current = true;
+  }
+
+  const firstNode = timeline[0];
+  const lastNode = timeline[timeline.length - 1];
+
+  return {
+    organization: organization || null,
+    enableMeritRank: settings.enableMeritRank,
+    student: {
+      id: Number(studentRow.id),
+      full_name: String(studentRow.full_name || ''),
+      full_name_en: String(studentRow.full_name_en || ''),
+      email: String(studentRow.email || ''),
+      status: String(studentRow.status || 'active'),
+      student_code: String(studentRow.student_code || ''),
+      admission_number: String(studentRow.admission_number || ''),
+      roll_number: String(studentRow.roll_number || ''),
+      admission_date: String(studentRow.admission_date || ''),
+      enrollment_date: String(studentRow.enrollment_date || ''),
+      academic_status: String(studentRow.academic_status || studentRow.status || 'active'),
+      admission_status: String(studentRow.admission_status || 'approved'),
+      is_archived: Number(studentRow.is_archived || 0),
+      father_name: String(studentRow.father_name || ''),
+      mother_name: String(studentRow.mother_name || ''),
+      guardian_name: String(studentRow.guardian_name || ''),
+      guardian_phone: String(studentRow.guardian_phone || ''),
+      date_of_birth: String(studentRow.date_of_birth || ''),
+      gender: String(studentRow.gender || ''),
+      photo_url: String(studentRow.photo_url || ''),
+      current_session_id: studentRow.current_session_id ? Number(studentRow.current_session_id) : (lastNode?.session_id ?? null),
+      current_session_name: String(studentRow.current_session_name || lastNode?.session_name || 'Current Session'),
+      current_class_id: studentRow.current_class_id ? Number(studentRow.current_class_id) : (lastNode?.class_id ?? null),
+      current_class_name: String(studentRow.current_class_name || lastNode?.class_name || 'Unassigned'),
+      current_section_id: studentRow.current_section_id ? Number(studentRow.current_section_id) : (lastNode?.section_id ?? null),
+      current_section_name: studentRow.current_section_name
+        ? String(studentRow.current_section_name)
+        : (lastNode?.section_name ?? null),
+      initial_admission_date: String(studentRow.admission_date || studentRow.enrollment_date || firstNode?.start_date || ''),
+      initial_session_name: String(firstNode?.session_name || studentRow.current_session_name || ''),
+      initial_class_name: String(firstNode?.class_name || studentRow.current_class_name || 'Unassigned'),
+    },
+    timeline,
+  };
 }

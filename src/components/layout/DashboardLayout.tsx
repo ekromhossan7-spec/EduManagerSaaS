@@ -25,6 +25,7 @@ export interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   children?: NavSubItem[];
   featured?: boolean;
+  section?: string;
 }
 
 interface DashboardLayoutProps {
@@ -132,14 +133,14 @@ export function DashboardLayout({
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200 ui-sidebar">
-      <div className="h-14 flex items-center gap-2.5 px-4 border-b border-slate-200 shrink-0">
+      <div className="h-14 flex items-center gap-2.5 px-4 border-b ui-sidebar-divider shrink-0">
         {showInstituteLogo ? (
           <img
             src={logoUrl}
             alt={user?.organizationName || 'Institute Logo'}
             referrerPolicy="no-referrer"
             onError={() => setLogoFailed(true)}
-            className="w-8 h-8 rounded-md object-cover border border-slate-200 bg-white shrink-0"
+            className="w-8 h-8 rounded-md object-cover border ui-sidebar-divider bg-white shrink-0"
           />
         ) : (
           <div
@@ -153,65 +154,65 @@ export function DashboardLayout({
             <GraduationCap className="w-4 h-4" />
           </div>
         )}
-        <span className="text-sm font-bold tracking-tight text-slate-900 truncate ui-sidebar-heading">
-          {isInstituteUser && user?.organizationName
-            ? user.organizationName
-            : t('app.brandName', 'EduManage')}
-        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-bold tracking-tight text-slate-900 truncate ui-sidebar-heading leading-tight">
+            {isInstituteUser && user?.organizationName
+              ? user.organizationName
+              : t('app.brandName', 'EduManage')}
+          </p>
+          <p className="text-[11px] truncate ui-sidebar-subtext leading-tight mt-0.5">
+            {user ? ROLE_LABELS[user.primaryRole] || user.primaryRole : ''}
+            {user?.organizationCode && isInstituteUser ? ` · ${user.organizationCode}` : ''}
+          </p>
+        </div>
       </div>
 
-      <div className="px-4 pt-4 pb-2">
-        <p className="text-xs font-medium text-slate-500 px-2 truncate ui-sidebar-subtext">
-          {isInstituteUser && user?.organizationCode
-            ? `${t('app.brandName', 'EduManage')} · ${user.organizationCode}`
-            : user?.organizationName || 'Platform Control'}
-        </p>
-        <p className="text-xs text-slate-400 px-2 mt-0.5 truncate ui-sidebar-subtext">
-          {user ? ROLE_LABELS[user.primaryRole] || user.primaryRole : ''}
-          {user?.organizationType && user.primaryRole !== 'super_admin'
-            ? ` · ${user.organizationType.charAt(0).toUpperCase() + user.organizationType.slice(1)}`
-            : ''}
-        </p>
-      </div>
-
-      <nav className="flex-1 px-3 py-2 space-y-0.5 overflow-y-auto" aria-label="Dashboard navigation">
-        {navItems.map((item) => {
+      <nav className="flex-1 px-2.5 py-2.5 space-y-0.5 overflow-y-auto" aria-label="Dashboard navigation">
+        {navItems.map((item, idx) => {
           const Icon = item.icon;
           const children = item.children;
+          const prevSection = idx > 0 ? navItems[idx - 1].section : undefined;
+          const showSectionHeader = Boolean(item.section && item.section !== prevSection);
+
+          const sectionHeading = showSectionHeader ? (
+            <div
+              className={`${idx > 0 ? 'pt-3 mt-2 border-t ui-sidebar-divider' : ''} px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider ui-sidebar-section-label`}
+            >
+              {item.section}
+            </div>
+          ) : null;
 
           if (children && children.length > 0) {
             const hasActiveChild = children.some((c) => c.id === activeTab);
             const isOpen = Boolean(expandedGroups[item.id] ?? (item.featured || hasActiveChild));
 
-            if (item.featured) {
-              return (
-                <div
-                  key={item.id}
-                  className="my-2.5 rounded-lg border border-blue-200/80 bg-blue-50/40 p-2 space-y-1.5"
-                >
+            return (
+              <React.Fragment key={item.id}>
+                {sectionHeading}
+                <div className="space-y-0.5">
                   <button
                     type="button"
                     aria-expanded={isOpen}
                     onClick={() => handleGroupToggle(item)}
-                    className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2.5 text-[15px] rounded-md transition-colors cursor-pointer ${
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-[13px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       hasActiveChild
-                        ? 'bg-blue-50 text-blue-800 font-bold ui-sidebar-item-active'
-                        : 'text-slate-800 hover:bg-slate-100 font-semibold ui-sidebar-item'
+                        ? 'ui-sidebar-item font-semibold'
+                        : 'ui-sidebar-item font-medium'
                     }`}
                   >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon className={`w-5 h-5 shrink-0 ${hasActiveChild ? 'text-blue-700' : 'text-blue-700'}`} />
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     {isOpen ? (
-                      <ChevronDown className="w-4 h-4 shrink-0 text-slate-500" />
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
                     ) : (
-                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-500" />
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" />
                     )}
                   </button>
 
                   {isOpen && (
-                    <div className="space-y-1.5 pt-1">
+                    <div className="ml-4 pl-2.5 py-0.5 space-y-0.5 border-l ui-sidebar-tree">
                       {children.map((child) => {
                         const childActive = activeTab === child.id;
                         const ChildIcon = child.icon;
@@ -220,17 +221,13 @@ export function DashboardLayout({
                             key={child.id}
                             type="button"
                             onClick={() => handleNavClick(child.id)}
-                            className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 text-[14px] rounded-md transition-colors cursor-pointer ${
+                            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-[12.5px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                               childActive
-                                ? 'bg-blue-50 text-blue-800 font-semibold border border-blue-200 shadow-xs ui-sidebar-item-active'
-                                : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
+                                ? 'bg-blue-50 text-blue-800 font-semibold ui-sidebar-item-active'
+                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
                             }`}
                           >
-                            {ChildIcon && (
-                              <ChildIcon
-                                className={`w-5 h-5 shrink-0 ${childActive ? 'text-blue-700' : 'text-slate-500'}`}
-                              />
-                            )}
+                            {ChildIcon && <ChildIcon className="w-3.5 h-3.5 shrink-0" />}
                             <span className="truncate">{child.label}</span>
                           </button>
                         );
@@ -238,102 +235,55 @@ export function DashboardLayout({
                     </div>
                   )}
                 </div>
-              );
-            }
-
-            return (
-              <div key={item.id} className="space-y-0.5">
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => handleGroupToggle(item)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    hasActiveChild
-                      ? 'bg-blue-50/70 text-blue-800 font-semibold ui-sidebar-item-active'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${hasActiveChild ? 'text-blue-700' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {isOpen ? (
-                    <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                  )}
-                </button>
-
-                {isOpen && (
-                  <div className="pl-6 pr-1 py-0.5 space-y-0.5 border-l border-slate-200 ml-4">
-                    {children.map((child) => {
-                      const childActive = activeTab === child.id;
-                      const ChildIcon = child.icon;
-                      return (
-                        <button
-                          key={child.id}
-                          type="button"
-                          onClick={() => handleNavClick(child.id)}
-                          className={`w-full flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                            childActive
-                              ? 'bg-blue-50 text-blue-800 font-semibold ui-sidebar-item-active'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
-                          }`}
-                        >
-                          {ChildIcon && <ChildIcon className="w-3.5 h-3.5 shrink-0" />}
-                          <span className="truncate">{child.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              </React.Fragment>
             );
           }
 
           const isActive = activeTab === item.id;
           return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => handleNavClick(item.id)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                isActive
-                  ? 'bg-blue-50 text-blue-800 font-semibold ui-sidebar-item-active'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
-              }`}
-            >
-              <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-700' : 'text-slate-400'}`} />
-              <span className="truncate">{item.label}</span>
-            </button>
+            <React.Fragment key={item.id}>
+              {sectionHeading}
+              <button
+                type="button"
+                onClick={() => handleNavClick(item.id)}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-[13px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? 'bg-blue-50 text-blue-800 font-semibold ui-sidebar-item-active'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            </React.Fragment>
           );
         })}
 
-        <div className="pt-3 mt-3 border-t border-slate-100">
+        <div className="pt-2.5 mt-2.5 border-t ui-sidebar-divider">
           <button
             type="button"
             onClick={() => handleNavClick('profile')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-[13px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               activeTab === 'profile'
                 ? 'bg-blue-50 text-blue-800 font-semibold ui-sidebar-item-active'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium ui-sidebar-item'
             }`}
           >
-            <UserIcon className={`w-4 h-4 shrink-0 ${activeTab === 'profile' ? 'text-blue-700' : 'text-slate-400'}`} />
-            <span>{t('nav.profile', 'Personal Profile')}</span>
+            <UserIcon className="w-4 h-4 shrink-0" />
+            <span className="truncate">{t('nav.profile', 'Personal Profile')}</span>
           </button>
         </div>
       </nav>
 
-      <div className="p-3 border-t border-slate-200 shrink-0">
-        <div className="px-2 py-1.5 mb-2">
-          <p className="text-sm font-medium text-slate-900 truncate ui-sidebar-heading">{user?.fullName}</p>
-          <p className="text-xs text-slate-500 truncate ui-sidebar-subtext">{user?.email}</p>
+      <div className="p-2.5 border-t ui-sidebar-divider shrink-0 space-y-2">
+        <div className="px-2">
+          <p className="text-xs font-semibold text-slate-900 truncate ui-sidebar-heading">{user?.fullName}</p>
+          <p className="text-[11px] text-slate-500 truncate ui-sidebar-subtext">{user?.email}</p>
         </div>
         <button
           type="button"
           onClick={logout}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ui-sidebar-signout"
         >
           <LogOut className="w-3.5 h-3.5 shrink-0" />
           <span>{t('nav.signOut', 'Sign Out')}</span>
@@ -431,7 +381,7 @@ export function DashboardLayout({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-5 lg:p-6 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
       </div>

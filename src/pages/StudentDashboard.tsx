@@ -12,10 +12,12 @@ import {
   FileSpreadsheet,
   Globe,
   GraduationCap,
+  History,
   LayoutDashboard,
   Play,
   Printer,
 } from 'lucide-react';
+import { AcademicHistoryTimelineView } from '../components/academic/AcademicHistoryTimelineView.tsx';
 import { AssignmentsModule } from '../components/institution/AssignmentsModule.tsx';
 import { FinanceModule } from '../components/institution/FinanceModule.tsx';
 import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
@@ -26,7 +28,11 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useUiConfig } from '../context/ThemeUiContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { downloadStudentMarksheetPdf } from '../lib/pdf.ts';
-import type { ResultRecord, StudentMarksheetResponse } from '../types/index.ts';
+import type {
+  ResultRecord,
+  StudentAcademicHistoryResponse,
+  StudentMarksheetResponse,
+} from '../types/index.ts';
 import { ProfilePage } from './ProfilePage.tsx';
 
 interface StudentDashboardData {
@@ -128,8 +134,13 @@ export function StudentDashboard() {
   const [msSessionFilter, setMsSessionFilter] = useState('');
   const [msClassFilter, setMsClassFilter] = useState('');
   const [msExamFilter, setMsExamFilter] = useState('');
+  const [msSubjectFilter, setMsSubjectFilter] = useState('');
   const [selectedMarksheetId, setSelectedMarksheetId] = useState<number | null>(null);
   const [marksheetLoading, setMarksheetLoading] = useState(false);
+
+  // Academic History State
+  const [academicHistory, setAcademicHistory] = useState<StudentAcademicHistoryResponse | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   // Online Exam State
   const [onlineExams, setOnlineExams] = useState<StudentOnlineExam[]>([]);
@@ -138,13 +149,14 @@ export function StudentDashboard() {
 
   const navItems: NavItem[] = [
     { id: 'overview', label: t('nav.studentOverview', 'Student Overview'), icon: LayoutDashboard },
-    { id: 'marksheet', label: t('nav.studentMarksheet', 'Marksheet'), icon: FileSpreadsheet },
+    { id: 'marksheet', label: t('nav.studentMarksheet', 'My Results / Marksheet'), icon: FileSpreadsheet },
+    { id: 'academic-history', label: t('nav.academicHistory', 'Academic History'), icon: History },
     { id: 'online-exams', label: t('nav.studentOnlineExams', 'Online Exams'), icon: Globe },
     { id: 'results', label: t('nav.studentResults', 'Published Results'), icon: Award },
     { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList },
     { id: 'fees', label: t('nav.studentFees', 'Fees & Invoices'), icon: Banknote },
     { id: 'notices', label: t('nav.teacherNotices', 'Notice Board'), icon: Bell },
-    { id: 'class', label: t('nav.studentClass', 'Class & History'), icon: BookOpen },
+    { id: 'class', label: t('nav.studentClass', 'Class & Enrollment'), icon: BookOpen },
   ];
 
   const loadStudentPortal = useCallback(async () => {
@@ -172,6 +184,7 @@ export function StudentDashboard() {
       if (msSessionFilter) qs.set('sessionId', msSessionFilter);
       if (msClassFilter) qs.set('classId', msClassFilter);
       if (msExamFilter) qs.set('examinationId', msExamFilter);
+      if (msSubjectFilter) qs.set('subjectId', msSubjectFilter);
       const res = await apiFetch<StudentMarksheetResponse>(
         `/api/student/marksheets${qs.toString() ? `?${qs.toString()}` : ''}`
       );
@@ -188,7 +201,19 @@ export function StudentDashboard() {
     } finally {
       setMarksheetLoading(false);
     }
-  }, [msSessionFilter, msClassFilter, msExamFilter, addToast]);
+  }, [msSessionFilter, msClassFilter, msExamFilter, msSubjectFilter, addToast]);
+
+  const loadAcademicHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const res = await apiFetch<StudentAcademicHistoryResponse>('/api/student/academic-history');
+      setAcademicHistory(res);
+    } catch (err) {
+      addToast('error', 'Failed to load academic history', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [addToast]);
 
   useEffect(() => {
     loadStudentPortal();
@@ -197,8 +222,10 @@ export function StudentDashboard() {
   useEffect(() => {
     if (activeTab === 'marksheet') {
       loadMarksheets();
+    } else if (activeTab === 'academic-history') {
+      loadAcademicHistory();
     }
-  }, [activeTab, loadMarksheets]);
+  }, [activeTab, loadMarksheets, loadAcademicHistory]);
 
   // Live countdown timer for active online exam
   useEffect(() => {
@@ -330,7 +357,7 @@ export function StudentDashboard() {
           </div>
 
           {/* Filter Bar */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 grid sm:grid-cols-3 gap-3 no-print">
+          <div className="bg-white border border-slate-200 rounded-lg p-4 grid sm:grid-cols-2 lg:grid-cols-4 gap-3 no-print">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
               <select
@@ -368,6 +395,21 @@ export function StudentDashboard() {
                 {(marksheetData?.marksheets || []).map((m) => (
                   <option key={m.examination_id} value={String(m.examination_id)}>
                     {m.examination_name} ({m.class_name})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Subject (Optional)</label>
+              <select
+                value={msSubjectFilter}
+                onChange={(e) => setMsSubjectFilter(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+              >
+                <option value="">All Subjects</option>
+                {(marksheetData?.availableSubjects || []).map((sub) => (
+                  <option key={sub.id} value={String(sub.id)}>
+                    {sub.name} ({sub.code})
                   </option>
                 ))}
               </select>
@@ -489,6 +531,20 @@ export function StudentDashboard() {
                   </div>
 
                   {/* Subject Breakdown Table */}
+                  {msSubjectFilter && (
+                    <div className="flex items-center justify-between bg-blue-50 border border-blue-200 rounded-md px-3.5 py-2 text-xs text-blue-900 no-print">
+                      <span>
+                        Showing marks filtered for selected subject. Clear filter to inspect all subjects in this marksheet.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMsSubjectFilter('')}
+                        className="font-semibold text-blue-700 hover:underline cursor-pointer shrink-0 ml-3"
+                      >
+                        Show All Subjects
+                      </button>
+                    </div>
+                  )}
                   <div className="overflow-x-auto border border-slate-200 rounded-md">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
@@ -503,7 +559,9 @@ export function StudentDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
-                        {(selectedMarksheet.subject_marks || []).map((sm) => (
+                        {(selectedMarksheet.subject_marks || [])
+                          .filter((sm) => !msSubjectFilter || String(sm.subject_id) === msSubjectFilter)
+                          .map((sm) => (
                           <tr key={sm.subject_id}>
                             <td className="px-4 py-2.5 font-medium text-slate-900">
                               {sm.subject_name}{' '}
@@ -589,6 +647,29 @@ export function StudentDashboard() {
                 </div>
               )}
             </div>
+          )}
+        </div>
+      ) : activeTab === 'academic-history' ? (
+        <div className="space-y-6">
+          <div className="no-print">
+            <h1 className="text-2xl font-semibold text-slate-900">My Academic History</h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Complete chronological record of your academic journey—from admission through every class promotion and published examination result.
+            </p>
+          </div>
+
+          {historyLoading ? (
+            <div className="h-64 bg-white border border-slate-200 rounded-lg animate-pulse" />
+          ) : !academicHistory ? (
+            <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
+              <History className="w-8 h-8 text-slate-300 mx-auto" />
+              <h2 className="text-base font-medium text-slate-900 mt-3">No Academic History Available</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Your session enrollments and published examination records will appear here.
+              </p>
+            </div>
+          ) : (
+            <AcademicHistoryTimelineView history={academicHistory} mode="student" />
           )}
         </div>
       ) : activeTab === 'online-exams' ? (
@@ -941,7 +1022,16 @@ export function StudentDashboard() {
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg p-5">
-            <h2 className="text-base font-semibold text-slate-900 mb-4">Academic &amp; Enrollment Summary</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h2 className="text-base font-semibold text-slate-900">Academic &amp; Enrollment Summary</h2>
+              <button
+                type="button"
+                onClick={() => setActiveTab('academic-history')}
+                className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+              >
+                View Full Academic History →
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
               <div>
                 <p className="text-xs text-slate-500">Institution</p>

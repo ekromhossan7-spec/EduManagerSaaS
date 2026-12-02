@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { BulkImportModal, CsvExportButton } from '../ui/BulkCsvTools.tsx';
 import { DataTable } from '../ui/DataTable.tsx';
-import { Modal } from '../ui/Modal.tsx';
+import { ConfirmDialog, Modal } from '../ui/Modal.tsx';
 import { StatusText } from '../ui/StatusText.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useUiConfig } from '../../context/ThemeUiContext.tsx';
@@ -104,9 +104,11 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
   const [examClassFilter, setExamClassFilter] = useState('');
   const [examModeFilter, setExamModeFilter] = useState('');
 
-  // Exam create/edit modal
+  // Exam create/edit modal & delete confirmation
   const [examModalOpen, setExamModalOpen] = useState(false);
   const [editingExamId, setEditingExamId] = useState<number | null>(null);
+  const [deleteExamTarget, setDeleteExamTarget] = useState<ExaminationRecord | null>(null);
+  const [deletingExam, setDeletingExam] = useState(false);
   const [examForm, setExamForm] = useState({
     sessionId: '',
     classId: '',
@@ -121,6 +123,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     endDate: '',
     resultPublishDate: '',
     weightage: '50',
+    status: 'active' as 'active' | 'disabled',
   });
 
   // Promotion rules modal
@@ -422,6 +425,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
       endDate: '',
       resultPublishDate: '',
       weightage: '50',
+      status: 'active',
     });
     setExamModalOpen(true);
   };
@@ -442,8 +446,31 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
       endDate: ex.end_date || '',
       resultPublishDate: ex.result_publish_date || '',
       weightage: String(ex.weightage ?? 50),
+      status: (ex.status || 'active') as 'active' | 'disabled',
     });
     setExamModalOpen(true);
+  };
+
+  const handleDeleteExam = async () => {
+    if (!deleteExamTarget) return;
+    setDeletingExam(true);
+    try {
+      const res = await apiFetch<{ message: string }>(`/api/org/examinations/${deleteExamTarget.id}`, {
+        method: 'DELETE',
+      });
+      addToast('success', 'Examination deleted', res.message || `${deleteExamTarget.name} was deleted.`);
+      setDeleteExamTarget(null);
+      if (marksExamId === String(deleteExamTarget.id)) {
+        setMarksExamId('');
+        setMarksSubjectId('');
+        setMarksSheet([]);
+      }
+      await loadBase();
+    } catch (err) {
+      addToast('error', 'Failed to delete examination', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setDeletingExam(false);
+    }
   };
 
   const selectedMarksExam = exams.find((e) => String(e.id) === marksExamId);
@@ -473,37 +500,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
   const examModalSections = sections.filter((s) => String(s.class_id) === examForm.classId);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">
-            {t('exams.title', 'Examinations, Grading & Promotions')}
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Unified offline &amp; online examinations, manual/bulk mark entry, GPA grading, class tabulation, and exam-driven promotion.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-md self-start">
-          {[
-            { id: 'exams', label: t('exams.tabExams', 'Examinations') },
-            { id: 'marks', label: t('exams.tabMarks', 'Mark Entry') },
-            { id: 'results', label: t('exams.tabResults', 'Result') },
-            { id: 'tabulation', label: t('exams.tabTabulation', 'Tabulation') },
-            ...(canAdminExam ? [{ id: 'promotions', label: t('exams.tabPromotions', 'Student Promotion') }] : []),
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setView(tab.id as ExamModuleView)}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                view === tab.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="space-y-4">
 
       {/* VIEW 1: EXAMINATIONS (UNIFIED ONLINE + MANUAL/OFFLINE) */}
       {view === 'exams' && (
@@ -620,6 +617,14 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                             >
                               <Pencil className="w-3 h-3" />
                               <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteExamTarget(ex)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
                             </button>
                             <button
                               type="button"
@@ -1367,6 +1372,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
           classes={classes}
           sections={sections}
           exams={exams}
+          organization={organization}
           onRefreshParent={loadBase}
         />
       )}
@@ -1397,6 +1403,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 endDate: examForm.endDate,
                 resultPublishDate: examForm.resultPublishDate,
                 weightage: Number(examForm.weightage || 100),
+                status: examForm.status,
               };
               if (editingExamId) {
                 await apiFetch(`/api/org/examinations/${editingExamId}`, {
@@ -1421,6 +1428,11 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
           }}
           className="space-y-4"
         >
+          {editingExamId && exams.find((e) => e.id === editingExamId)?.approval_status === 'published' && (
+            <div className="bg-blue-50 border border-blue-200 rounded-md px-3 py-2 text-xs text-blue-900">
+              This examination is already completed/published. Updating these details preserves all recorded marks, results, and student promotion history.
+            </div>
+          )}
           <div className="grid sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
@@ -1538,6 +1550,31 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
               />
             </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Result Publish Date (Optional)</label>
+              <input
+                type="date"
+                value={examForm.resultPublishDate}
+                onChange={(e) => setExamForm({ ...examForm, resultPublishDate: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            {editingExamId && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Record Status</label>
+                <select
+                  value={examForm.status}
+                  onChange={(e) => setExamForm({ ...examForm, status: e.target.value as 'active' | 'disabled' })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="active">Active</option>
+                  <option value="disabled">Disabled</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {(examForm.deliveryMode === 'online' || examForm.deliveryMode === 'hybrid') && (
@@ -2193,6 +2230,23 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
           await loadMarksSheet();
           await loadBase();
         }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteExamTarget)}
+        onClose={() => {
+          if (!deletingExam) setDeleteExamTarget(null);
+        }}
+        onConfirm={handleDeleteExam}
+        loading={deletingExam}
+        destructive
+        confirmLabel="Delete Examination"
+        title="Delete Examination?"
+        message={
+          deleteExamTarget
+            ? `Are you sure you want to delete "${deleteExamTarget.name}" (${deleteExamTarget.class_name || ''} · ${deleteExamTarget.session_name || ''})? This will remove the exam's subject configuration, marks, and result rows while safely preserving student enrollments and historical promotion snapshots.`
+            : ''
+        }
       />
     </div>
   );

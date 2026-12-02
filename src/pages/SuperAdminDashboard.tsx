@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Trash2,
   Upload,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -200,6 +201,19 @@ export function SuperAdminDashboard() {
   const [resetPasswordTarget, setResetPasswordTarget] = useState<PlatformUserRecord | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
   const [deleteUserTarget, setDeleteUserTarget] = useState<PlatformUserRecord | null>(null);
+  const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
+  const [bulkRole, setBulkRole] = useState<RoleName>('teacher');
+  const [bulkOrgId, setBulkOrgId] = useState('');
+  const [bulkStatus, setBulkStatus] = useState<'' | 'active' | 'inactive'>('');
+  const [bulkReason, setBulkReason] = useState('');
+  const [bulkRoleSaving, setBulkRoleSaving] = useState(false);
+  const [quickRoleTarget, setQuickRoleTarget] = useState<PlatformUserRecord | null>(null);
+  const [quickRoleForm, setQuickRoleForm] = useState({
+    role: 'teacher' as RoleName,
+    organizationId: '',
+    status: '' as '' | 'active' | 'inactive',
+    reason: '',
+  });
 
   // Subscription Modals
   const [assignSubTarget, setAssignSubTarget] = useState<SubscriptionRecord | null>(null);
@@ -275,6 +289,7 @@ export function SuperAdminDashboard() {
       setStats(overviewRes.stats);
       setOrganizations(orgsRes.organizations);
       setUsers(usersRes.users);
+      setSelectedUserIds((prev) => prev.filter((id) => usersRes.users.some((u) => u.id === id)));
       setRoles(rolesRes.roles);
       setPlans(plansRes.plans);
       setSubscriptions(subsRes.subscriptions);
@@ -349,7 +364,7 @@ export function SuperAdminDashboard() {
   });
 
   const selectedUserInstitution =
-    userOrgFilter !== 'all' && userOrgFilter !== 'platform'
+    userOrgFilter !== 'all' && userOrgFilter !== 'all_users' && userOrgFilter !== 'platform'
       ? organizations.find((o) => String(o.id) === userOrgFilter) || null
       : null;
 
@@ -364,10 +379,33 @@ export function SuperAdminDashboard() {
     const matchesRole = userRoleFilter === 'all' || u.role === userRoleFilter;
     const matchesOrg =
       userOrgFilter === 'all' ||
+      userOrgFilter === 'all_users' ||
       (userOrgFilter === 'platform' ? !u.organization_id : String(u.organization_id) === userOrgFilter);
     const matchesStatus = userStatusFilter === 'all' || u.status === userStatusFilter;
     return matchesQ && matchesRole && matchesOrg && matchesStatus;
   });
+
+  const selectableFilteredUsers = filteredUsers.filter((u) => u.id !== currentUser?.id);
+  const allFilteredSelected =
+    selectableFilteredUsers.length > 0 &&
+    selectableFilteredUsers.every((u) => selectedUserIds.includes(u.id));
+
+  const toggleSelectUser = (userId: number) => {
+    setSelectedUserIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const visibleSet = new Set(selectableFilteredUsers.map((u) => u.id));
+      setSelectedUserIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      const next = new Set(selectedUserIds);
+      selectableFilteredUsers.forEach((u) => next.add(u.id));
+      setSelectedUserIds(Array.from(next));
+    }
+  };
 
   const filteredSubs = subscriptions;
 
@@ -654,6 +692,74 @@ export function SuperAdminDashboard() {
     }
   };
 
+  const handleBulkRoleUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedUserIds.length === 0) {
+      addToast('error', 'No users selected', 'Select at least one user checkbox to assign or update roles.');
+      return;
+    }
+    setBulkRoleSaving(true);
+    try {
+      const res = await apiFetch<{ message: string; updatedCount: number }>('/api/super-admin/users/bulk-role', {
+        method: 'POST',
+        body: JSON.stringify({
+          userIds: selectedUserIds,
+          role: bulkRole,
+          organizationId: bulkRole === 'super_admin' ? null : (bulkOrgId ? Number(bulkOrgId) : undefined),
+          status: bulkStatus || undefined,
+          reason: bulkReason.trim() || undefined,
+        }),
+      });
+      addToast('success', 'Roles updated', res.message);
+      setSelectedUserIds([]);
+      setBulkReason('');
+      setBulkStatus('');
+      await loadAll();
+    } catch (err) {
+      addToast('error', 'Bulk role update failed', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setBulkRoleSaving(false);
+    }
+  };
+
+  const openQuickRoleModal = (u: PlatformUserRecord) => {
+    setQuickRoleTarget(u);
+    setQuickRoleForm({
+      role: (u.role || 'student') as RoleName,
+      organizationId: u.organization_id ? String(u.organization_id) : (organizations[0] ? String(organizations[0].id) : ''),
+      status: u.status || 'active',
+      reason: '',
+    });
+  };
+
+  const handleQuickRoleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickRoleTarget) return;
+    setBulkRoleSaving(true);
+    try {
+      const res = await apiFetch<{ message: string }>('/api/super-admin/users/bulk-role', {
+        method: 'POST',
+        body: JSON.stringify({
+          userIds: [quickRoleTarget.id],
+          role: quickRoleForm.role,
+          organizationId:
+            quickRoleForm.role === 'super_admin'
+              ? null
+              : (quickRoleForm.organizationId ? Number(quickRoleForm.organizationId) : undefined),
+          status: quickRoleForm.status || undefined,
+          reason: quickRoleForm.reason.trim() || undefined,
+        }),
+      });
+      addToast('success', 'Role assigned', res.message);
+      setQuickRoleTarget(null);
+      await loadAll();
+    } catch (err) {
+      addToast('error', 'Role update failed', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setBulkRoleSaving(false);
+    }
+  };
+
   const openAssignSub = (s: SubscriptionRecord) => {
     setAssignSubTarget(s);
     const defaultPlanId = s.plan_id ? String(s.plan_id) : plans[0] ? String(plans[0].id) : '';
@@ -868,12 +974,40 @@ export function SuperAdminDashboard() {
 
   const userColumns: ColumnDef<PlatformUserRecord>[] = [
     {
+      key: 'select',
+      header: (
+        <input
+          type="checkbox"
+          aria-label="Select all visible users"
+          checked={allFilteredSelected}
+          disabled={selectableFilteredUsers.length === 0}
+          onChange={toggleSelectAllFiltered}
+          className="w-4 h-4 rounded border-slate-300 text-blue-700 cursor-pointer disabled:opacity-40"
+        />
+      ),
+      render: (r) => (
+        <input
+          type="checkbox"
+          aria-label={`Select ${r.full_name}`}
+          checked={selectedUserIds.includes(r.id)}
+          disabled={r.id === currentUser?.id}
+          onChange={() => toggleSelectUser(r.id)}
+          className="w-4 h-4 rounded border-slate-300 text-blue-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+        />
+      ),
+    },
+    {
       key: 'name',
       header: 'User Name & Email',
       render: (r) => (
         <div>
           <p className="font-medium text-slate-900">{r.full_name}</p>
           <p className="text-xs text-slate-500">{r.email}</p>
+          {userOrgFilter === 'all_users' && (
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              {r.organization_name ? `${r.organization_name} (${r.organization_code})` : 'Platform Global'}
+            </p>
+          )}
         </div>
       ),
     },
@@ -916,6 +1050,17 @@ export function SuperAdminDashboard() {
       align: 'right',
       render: (r) => (
         <div className="inline-flex items-center justify-end gap-1">
+          {r.id !== currentUser?.id && (
+            <button
+              type="button"
+              onClick={() => openQuickRoleModal(r)}
+              title="Assign / update role"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors whitespace-nowrap"
+            >
+              <UserCog className="w-3.5 h-3.5" />
+              <span>Role</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openEditUser(r)}
@@ -1385,10 +1530,12 @@ export function SuperAdminDashboard() {
               <h1 className="text-2xl font-semibold text-slate-900">Platform Users &amp; Role Control</h1>
               <p className="text-sm text-slate-500 mt-1">
                 {userOrgFilter === 'all'
-                  ? 'Select an institution below to inspect and manage its user directory and role assignments.'
-                  : userOrgFilter === 'platform'
-                    ? 'Viewing platform-level Super Admin accounts.'
-                    : `Showing users belonging strictly to ${selectedUserInstitution?.name || 'selected institution'}.`}
+                  ? 'Select an institution below or browse all academic users to manage directories and bulk role assignments.'
+                  : userOrgFilter === 'all_users'
+                    ? 'Viewing all platform and institutional academic users. Select one or multiple accounts to assign or update roles.'
+                    : userOrgFilter === 'platform'
+                      ? 'Viewing platform-level Super Admin accounts.'
+                      : `Showing users belonging strictly to ${selectedUserInstitution?.name || 'selected institution'}.`}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1400,6 +1547,7 @@ export function SuperAdminDashboard() {
                     setUserSearch('');
                     setUserRoleFilter('all');
                     setUserStatusFilter('all');
+                    setSelectedUserIds([]);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
                 >
@@ -1414,10 +1562,12 @@ export function SuperAdminDashboard() {
                   setUserSearch('');
                   setUserRoleFilter('all');
                   setUserStatusFilter('all');
+                  setSelectedUserIds([]);
                 }}
                 className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
               >
-                <option value="all">All Institutions</option>
+                <option value="all">Institution Directory Cards</option>
+                <option value="all_users">All Academic &amp; Platform Users</option>
                 <option value="platform">Platform Global (Super Admins)</option>
                 {organizations.map((org) => (
                   <option key={org.id} value={String(org.id)}>
@@ -1450,7 +1600,21 @@ export function SuperAdminDashboard() {
                   </select>
                   <button
                     type="button"
-                    onClick={() => setUserOrgFilter('platform')}
+                    onClick={() => {
+                      setUserOrgFilter('all_users');
+                      setSelectedUserIds([]);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap"
+                  >
+                    <UserCog className="w-3.5 h-3.5" />
+                    <span>All Users &amp; Bulk Role Control</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserOrgFilter('platform');
+                      setSelectedUserIds([]);
+                    }}
                     className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap"
                   >
                     View Platform Global Admins
@@ -1561,6 +1725,98 @@ export function SuperAdminDashboard() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {selectedUserIds.length > 0 && (
+                <form
+                  onSubmit={handleBulkRoleUpdate}
+                  className="bg-blue-50/80 border border-blue-200 rounded-lg p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <UserCog className="w-4 h-4 text-blue-700" />
+                      <span className="text-xs font-semibold text-slate-900">
+                        Bulk &amp; Individual Role Control — {selectedUserIds.length} user(s) selected
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedUserIds([])}
+                      className="text-xs font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                    >
+                      Clear selection
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Assign / Update Role</label>
+                      <select
+                        value={bulkRole}
+                        onChange={(e) => setBulkRole(e.target.value as RoleName)}
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        {roles.map((role) => (
+                          <option key={role.id} value={role.name}>
+                            {role.display_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {bulkRole !== 'super_admin' && (
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                          Target Institution (Optional)
+                        </label>
+                        <select
+                          value={bulkOrgId}
+                          onChange={(e) => setBulkOrgId(e.target.value)}
+                          className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        >
+                          <option value="">Keep Each User&apos;s Institution</option>
+                          {organizations.map((org) => (
+                            <option key={org.id} value={String(org.id)}>
+                              {org.name} ({org.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Account Status</label>
+                      <select
+                        value={bulkStatus}
+                        onChange={(e) => setBulkStatus(e.target.value as '' | 'active' | 'inactive')}
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      >
+                        <option value="">Keep Existing Status</option>
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Audit Note (Optional)</label>
+                      <input
+                        type="text"
+                        value={bulkReason}
+                        onChange={(e) => setBulkReason(e.target.value)}
+                        placeholder="e.g. Academic staff promotion"
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <button
+                        type="submit"
+                        disabled={bulkRoleSaving}
+                        className="w-full px-4 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-60"
+                      >
+                        {bulkRoleSaving
+                          ? 'Updating...'
+                          : `Assign Role (${selectedUserIds.length})`}
+                      </button>
+                    </div>
+                  </div>
+                </form>
               )}
 
               <DataTable
@@ -2698,6 +2954,96 @@ export function SuperAdminDashboard() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Quick Assign / Update Role Modal */}
+      <Modal
+        open={Boolean(quickRoleTarget)}
+        onClose={() => setQuickRoleTarget(null)}
+        title={quickRoleTarget ? `Assign / Update Role — ${quickRoleTarget.full_name}` : 'Assign Role'}
+        maxWidth="sm"
+      >
+        {quickRoleTarget && (
+          <form onSubmit={handleQuickRoleSubmit} className="space-y-4">
+            <div className="bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-xs text-slate-700">
+              <p className="font-medium text-slate-900">{quickRoleTarget.full_name}</p>
+              <p className="text-slate-500">
+                {quickRoleTarget.email} · Current role: <span className="font-medium">{quickRoleTarget.role_display}</span>
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Target Role</label>
+              <select
+                value={quickRoleForm.role}
+                onChange={(e) => setQuickRoleForm({ ...quickRoleForm, role: e.target.value as RoleName })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {roles.map((r) => (
+                  <option key={r.id} value={r.name}>
+                    {r.display_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {quickRoleForm.role !== 'super_admin' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Institution</label>
+                <select
+                  required
+                  value={quickRoleForm.organizationId}
+                  onChange={(e) => setQuickRoleForm({ ...quickRoleForm, organizationId: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="">Select institution</option>
+                  {organizations.map((org) => (
+                    <option key={org.id} value={String(org.id)}>
+                      {org.name} ({org.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Account Status</label>
+              <select
+                value={quickRoleForm.status || 'active'}
+                onChange={(e) =>
+                  setQuickRoleForm({ ...quickRoleForm, status: e.target.value as 'active' | 'inactive' })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Reason / Audit Note (Optional)</label>
+              <input
+                type="text"
+                value={quickRoleForm.reason}
+                onChange={(e) => setQuickRoleForm({ ...quickRoleForm, reason: e.target.value })}
+                placeholder="Reason for role update..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setQuickRoleTarget(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkRoleSaving}
+                className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-60"
+              >
+                {bulkRoleSaving ? 'Saving...' : 'Update Role'}
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* Reset Password Modal */}

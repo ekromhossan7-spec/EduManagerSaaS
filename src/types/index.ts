@@ -525,7 +525,121 @@ export interface StudentMarksheetResponse {
   } | null;
   availableSessions: Array<{ id: number; name: string }>;
   availableClasses: Array<{ id: number; name: string }>;
+  availableSubjects?: Array<{ id: number; name: string; code: string }>;
   marksheets: ResultRecord[];
+}
+
+export interface AcademicHistoryPromotionDecision {
+  id: number;
+  decision: 'promoted' | 'repeated' | 'graduated' | 'transferred' | 'withdrawn' | string;
+  from_session_id: number;
+  from_session_name: string;
+  to_session_id: number;
+  to_session_name: string;
+  from_class_id: number;
+  from_class_name: string;
+  to_class_id: number;
+  to_class_name: string;
+  from_section_name: string | null;
+  to_section_name: string | null;
+  to_roll_number: string;
+  examination_id: number | null;
+  examination_name: string | null;
+  total_obtained: number | null;
+  percentage: number | null;
+  gpa: number | null;
+  grade: string;
+  pass_fail: string;
+  is_override: number;
+  override_reason: string;
+  processed_by_name: string;
+  decided_at: string;
+}
+
+export interface AcademicHistoryExamRecord extends ResultRecord {
+  exam_approval_status?: 'draft' | 'submitted' | 'reviewed' | 'approved' | 'published' | string;
+}
+
+export interface AcademicHistoryTimelineSession {
+  key: string;
+  session_id: number | null;
+  session_name: string;
+  start_date: string;
+  end_date: string;
+  session_status: string;
+  class_id: number | null;
+  class_name: string;
+  class_code: string;
+  section_id: number | null;
+  section_name: string | null;
+  roll_number: string;
+  academic_status: string;
+  entry_event: string;
+  is_current: boolean;
+  is_initial_admission: boolean;
+  promotion_decision: AcademicHistoryPromotionDecision | null;
+  examinations: AcademicHistoryExamRecord[];
+}
+
+export interface AcademicHistoryStudentSummary {
+  id: number;
+  full_name: string;
+  full_name_en?: string;
+  email?: string;
+  status: string;
+  student_code: string;
+  admission_number: string;
+  roll_number: string;
+  admission_date: string;
+  enrollment_date: string;
+  academic_status: string;
+  admission_status: string;
+  is_archived?: number;
+  father_name?: string;
+  mother_name?: string;
+  guardian_name?: string;
+  guardian_phone?: string;
+  date_of_birth?: string;
+  gender?: string;
+  photo_url?: string;
+  current_session_id: number | null;
+  current_session_name: string;
+  current_class_id: number | null;
+  current_class_name: string;
+  current_section_id: number | null;
+  current_section_name: string | null;
+  initial_admission_date: string;
+  initial_session_name: string;
+  initial_class_name: string;
+}
+
+export interface StudentAcademicHistoryResponse {
+  organization: OrganizationRecord | null;
+  enableMeritRank: boolean;
+  student: AcademicHistoryStudentSummary;
+  timeline: AcademicHistoryTimelineSession[];
+}
+
+export interface AdminAcademicHistorySearchItem {
+  id: number;
+  full_name: string;
+  email: string;
+  status: string;
+  student_code: string;
+  admission_number: string;
+  roll_number: string;
+  academic_status: string;
+  is_archived: number;
+  class_name: string | null;
+  section_name: string | null;
+  session_name: string | null;
+  admission_date: string;
+}
+
+export interface AdminAcademicHistorySearchResponse {
+  query: string;
+  matches: AdminAcademicHistorySearchItem[];
+  history: StudentAcademicHistoryResponse | null;
 }
 
 export interface PromotionCandidateRecord {
@@ -549,6 +663,14 @@ export interface PromotionCandidateRecord {
   eligible: boolean;
   eligibilityReason: string;
   suggestedDecision: 'promoted' | 'repeated' | 'graduated' | 'transferred' | 'withdrawn';
+  existingPromotion?: {
+    id: number;
+    decision: string;
+    to_class_id: number;
+    to_class_name: string;
+    to_section_id: number | null;
+    to_roll_number: string;
+  } | null;
 }
 
 export interface PromotionBatchRecord {
@@ -578,6 +700,13 @@ export interface PromotionHistoryRecord {
   student_user_id: number;
   student_name: string;
   student_code: string;
+  from_session_id: number;
+  to_session_id: number;
+  from_class_id: number;
+  to_class_id: number;
+  from_section_id?: number | null;
+  to_section_id?: number | null;
+  examination_id?: number | null;
   from_session_name: string;
   to_session_name: string;
   from_class_name: string;
@@ -596,6 +725,7 @@ export interface PromotionHistoryRecord {
   override_reason: string;
   processed_by_name: string;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface AssignmentRecord {

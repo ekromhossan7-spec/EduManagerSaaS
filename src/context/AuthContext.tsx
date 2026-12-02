@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiFetch, setAuthToken } from '../lib/api.ts';
+import { apiFetch, setAuthToken, setUnauthorizedHandler } from '../lib/api.ts';
 import type { AuthUser, ToastItem } from '../types/index.ts';
 
 interface AuthContextValue {
@@ -46,6 +46,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthToken(null);
+      setUser((prev) => {
+        if (prev) {
+          addToast('error', 'Session expired', 'Please sign in again.');
+        }
+        return null;
+      });
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [addToast]);
 
   useEffect(() => {
     let active = true;

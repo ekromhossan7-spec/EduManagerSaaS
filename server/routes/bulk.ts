@@ -271,21 +271,24 @@ export function registerBulkRoutes(app: Express): void {
               const admissionNumber =
                 sanitizeText(r.admission_number, 40) || `ADM-${new Date().getFullYear()}-${createdId}`;
               const rollNumber = sanitizeText(r.roll_number, 20) || String(createdId);
+              const admissionDate = sanitizeText(r.admission_date, 20) || getTodayIsoDate();
 
               await execSql(
                 `INSERT INTO student_profiles (
-                   user_id, organization_id, class_id, section_id, student_code, admission_number, roll_number,
-                   date_of_birth, gender, blood_group, guardian_name, guardian_phone, guardian_email,
+                   user_id, organization_id, class_id, section_id, session_id, student_code, admission_number, roll_number,
+                   admission_date, date_of_birth, gender, blood_group, guardian_name, guardian_phone, guardian_email,
                    present_address, emergency_contact
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   createdId,
                   orgId,
                   classId,
                   sectionId,
+                  activeSession ? Number(activeSession.id) : null,
                   studentCode,
                   admissionNumber,
                   rollNumber,
+                  admissionDate,
                   sanitizeText(r.date_of_birth, 20),
                   sanitizeText(r.gender, 20),
                   sanitizeText(r.blood_group, 10),

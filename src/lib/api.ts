@@ -1,5 +1,6 @@
 // In-memory session token store (never stored in localStorage or sessionStorage)
 let inMemoryToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
@@ -7,6 +8,10 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return inMemoryToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
 }
 
 export class ApiError extends Error {
@@ -66,6 +71,17 @@ export async function apiFetch<T>(
     const message =
       (data && typeof data.error === 'string' && data.error) ||
       `Request failed with status ${response.status}`;
+    if (
+      response.status === 401 &&
+      !path.startsWith('/api/auth/login') &&
+      !path.startsWith('/api/auth/setup-super-admin') &&
+      !path.startsWith('/api/auth/register') &&
+      !path.startsWith('/api/auth/bootstrap-status') &&
+      !path.startsWith('/api/auth/me')
+    ) {
+      inMemoryToken = null;
+      unauthorizedHandler?.();
+    }
     throw new ApiError(message, response.status);
   }
 

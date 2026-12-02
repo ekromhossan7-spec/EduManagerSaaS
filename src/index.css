@@ -172,6 +172,20 @@
 [data-ui-themed="true"] .ui-sidebar {
   background-color: var(--ui-sidebar-bg, #ffffff);
   color: var(--ui-sidebar-text, #334155);
+  border-color: color-mix(in srgb, var(--ui-sidebar-text, #334155) 14%, transparent);
+}
+
+[data-ui-themed="true"] .ui-sidebar-divider {
+  border-color: color-mix(in srgb, var(--ui-sidebar-text, #334155) 14%, transparent);
+}
+
+[data-ui-themed="true"] .ui-sidebar-tree {
+  border-color: color-mix(in srgb, var(--ui-sidebar-text, #334155) 18%, transparent);
+}
+
+[data-ui-themed="true"] .ui-sidebar-section-label {
+  color: var(--ui-sidebar-text, #334155);
+  opacity: 0.56;
 }
 
 [data-ui-themed="true"] .ui-sidebar .ui-sidebar-heading,
@@ -180,7 +194,7 @@
 }
 
 [data-ui-themed="true"] .ui-sidebar .ui-sidebar-subtext {
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
 [data-ui-themed="true"] .ui-sidebar-item {
@@ -197,7 +211,7 @@
 }
 
 [data-ui-themed="true"] .ui-sidebar-item:hover svg {
-  color: var(--ui-sidebar-icon, #64748b);
+  color: var(--ui-sidebar-text, #334155);
 }
 
 [data-ui-themed="true"] .ui-sidebar-item-active {
@@ -207,6 +221,16 @@
 
 [data-ui-themed="true"] .ui-sidebar-item-active svg {
   color: var(--ui-sidebar-active-text, #1e40af);
+}
+
+[data-ui-themed="true"] .ui-sidebar-signout {
+  background-color: color-mix(in srgb, var(--ui-sidebar-text, #334155) 10%, transparent);
+  color: var(--ui-sidebar-text, #334155);
+  border: 1px solid color-mix(in srgb, var(--ui-sidebar-text, #334155) 16%, transparent);
+}
+
+[data-ui-themed="true"] .ui-sidebar-signout:hover {
+  background-color: color-mix(in srgb, var(--ui-sidebar-text, #334155) 18%, transparent);
 }
 
 /* Top Navigation Bar */

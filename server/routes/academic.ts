@@ -26,6 +26,7 @@ import {
   sanitizeText,
   setUserRole,
 } from '../helpers.ts';
+import { buildStudentAcademicHistory } from './exams.ts';
 
 export function registerAcademicRoutes(app: Express): void {
   // =========================================================================
@@ -2408,6 +2409,8 @@ export function registerAcademicRoutes(app: Express): void {
 
       let recordSql = `
         SELECT pr.*,
+               COALESCE(pr.from_session_id, pb.from_session_id) as from_session_id,
+               COALESCE(pr.to_session_id, pb.to_session_id) as to_session_id,
                pb.status as batch_status,
                stu.full_name as student_name,
                sp.student_code,
@@ -2435,7 +2438,7 @@ export function registerAcademicRoutes(app: Express): void {
         LEFT JOIN examinations bex ON bex.id = pb.examination_id
         LEFT JOIN users proc ON proc.id = pr.processed_by_user_id
         LEFT JOIN users bproc ON bproc.id = pb.processed_by_user_id
-        WHERE pr.organization_id = ?
+        WHERE pr.organization_id = ? AND pb.status != 'reversed'
       `;
       const params: (string | number | null)[] = [orgId];
       if (sessionId) {
@@ -2460,10 +2463,113 @@ export function registerAcademicRoutes(app: Express): void {
     }
   });
 
+  app.get('/api/org/promotions/promoted-list', requireAuth, requireRole(ACADEMIC_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
+      const classId = req.query.classId ? Number(req.query.classId) : null;
+      const sectionId = req.query.sectionId ? Number(req.query.sectionId) : null;
+
+      if (req.query.sessionId && (!Number.isInteger(sessionId) || sessionId! <= 0)) {
+        res.status(400).json({ error: 'Invalid sessionId parameter.' });
+        return;
+      }
+      if (req.query.classId && (!Number.isInteger(classId) || classId! <= 0)) {
+        res.status(400).json({ error: 'Invalid classId parameter.' });
+        return;
+      }
+      if (req.query.sectionId && (!Number.isInteger(sectionId) || sectionId! <= 0)) {
+        res.status(400).json({ error: 'Invalid sectionId parameter.' });
+        return;
+      }
+
+      let sql = `
+        SELECT pr.id,
+               pr.student_user_id,
+               stu.full_name as student_name,
+               COALESCE(sp.student_code, '') as student_code,
+               COALESCE(pr.from_session_id, pb.from_session_id) as from_session_id,
+               COALESCE(pr.to_session_id, pb.to_session_id) as to_session_id,
+               COALESCE(fs.name, bfs.name, '') as from_session_name,
+               COALESCE(ts.name, bts.name, '') as to_session_name,
+               pr.from_class_id,
+               fc.name as from_class_name,
+               pr.to_class_id,
+               tc.name as to_class_name,
+               pr.from_section_id,
+               fsec.name as from_section_name,
+               pr.to_section_id,
+               tsec.name as to_section_name,
+               COALESCE(pr.to_roll_number, '') as to_roll_number,
+               pr.decision,
+               pr.gpa,
+               pr.grade,
+               pr.percentage,
+               pr.pass_fail,
+               pr.is_override,
+               pr.override_reason,
+               COALESCE(proc.full_name, bproc.full_name, '') as processed_by_name,
+               pr.created_at,
+               pr.updated_at
+        FROM promotion_records pr
+        JOIN promotion_batches pb ON pb.id = pr.batch_id
+        JOIN users stu ON stu.id = pr.student_user_id
+        LEFT JOIN student_profiles sp ON sp.user_id = pr.student_user_id AND sp.organization_id = pr.organization_id
+        LEFT JOIN academic_sessions fs ON fs.id = pr.from_session_id
+        LEFT JOIN academic_sessions bfs ON bfs.id = pb.from_session_id
+        LEFT JOIN academic_sessions ts ON ts.id = pr.to_session_id
+        LEFT JOIN academic_sessions bts ON bts.id = pb.to_session_id
+        JOIN classes fc ON fc.id = pr.from_class_id
+        JOIN classes tc ON tc.id = pr.to_class_id
+        LEFT JOIN sections fsec ON fsec.id = pr.from_section_id
+        LEFT JOIN sections tsec ON tsec.id = pr.to_section_id
+        LEFT JOIN users proc ON proc.id = pr.processed_by_user_id
+        LEFT JOIN users bproc ON bproc.id = pb.processed_by_user_id
+        WHERE pr.organization_id = ?
+          AND pb.status != 'reversed'
+          AND pr.decision = 'promoted'
+      `;
+      const params: Array<string | number | null> = [orgId];
+
+      if (sessionId) {
+        sql += ' AND COALESCE(pr.to_session_id, pb.to_session_id) = ?';
+        params.push(sessionId);
+      }
+      if (classId) {
+        sql += ' AND pr.to_class_id = ?';
+        params.push(classId);
+      }
+      if (sectionId) {
+        sql += ' AND pr.to_section_id = ?';
+        params.push(sectionId);
+      }
+
+      sql += `
+        ORDER BY COALESCE(ts.start_date, bts.start_date, '') DESC,
+                 tc.class_order ASC,
+                 tc.name ASC,
+                 COALESCE(tsec.name, '') ASC,
+                 CAST(COALESCE(NULLIF(pr.to_roll_number, ''), '999999') AS INTEGER) ASC,
+                 stu.full_name ASC
+      `;
+
+      const [records, organization] = await Promise.all([
+        queryAll(sql, params),
+        queryOne('SELECT id, name, code, email, phone, address, logo_url FROM organizations WHERE id = ?', [orgId]),
+      ]);
+
+      res.json({ records, organization });
+    } catch (err) {
+      console.error('Load yearly promoted students list failed:', err);
+      res.status(500).json({ error: 'Failed to load yearly promoted students list.' });
+    }
+  });
+
   app.get('/api/org/promotions/preview', requireAuth, requireRole(ACADEMIC_ROLES), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
       const fromSessionId = Number(req.query.fromSessionId);
+      const toSessionId = req.query.toSessionId ? Number(req.query.toSessionId) : null;
       const fromClassId = Number(req.query.fromClassId);
       const examIdRaw = req.query.examId ?? req.query.examinationId;
       const examId = examIdRaw ? Number(examIdRaw) : null;
@@ -2560,8 +2666,32 @@ export function registerAcademicRoutes(app: Express): void {
       const resultMap = new Map(results.map((r) => [Number(r.student_user_id), r]));
       const rules = settings.promotionRules;
 
+      const existingPromotions = toSessionId
+        ? await queryAll<{
+            id: number;
+            student_user_id: number;
+            decision: string;
+            to_class_id: number;
+            to_class_name: string;
+            to_section_id: number | null;
+            to_roll_number: string;
+          }>(
+            `SELECT pr.id, pr.student_user_id, pr.decision, pr.to_class_id, tc.name as to_class_name, pr.to_section_id, pr.to_roll_number
+             FROM promotion_records pr
+             JOIN promotion_batches pb ON pb.id = pr.batch_id
+             JOIN classes tc ON tc.id = pr.to_class_id
+             WHERE pr.organization_id = ?
+               AND COALESCE(pr.from_session_id, pb.from_session_id) = ?
+               AND COALESCE(pr.to_session_id, pb.to_session_id) = ?
+               AND pb.status != 'reversed'`,
+            [orgId, fromSessionId, toSessionId]
+          )
+        : [];
+      const existingPromoMap = new Map(existingPromotions.map((p) => [Number(p.student_user_id), p]));
+
       const preview = students.map((s) => {
         const resRow = resultMap.get(Number(s.user_id));
+        const existingPromotion = existingPromoMap.get(Number(s.user_id)) || null;
         let eligible = false;
         let eligibilityReason = 'No examination result recorded';
 
@@ -2613,6 +2743,7 @@ export function registerAcademicRoutes(app: Express): void {
           eligible,
           eligibilityReason,
           suggestedDecision,
+          existingPromotion,
         };
       });
 
@@ -2698,8 +2829,42 @@ export function registerAcademicRoutes(app: Express): void {
         : [];
       const resultMap = new Map(examResults.map((r) => [Number(r.student_user_id), r]));
 
-      // Validate overrides before running transaction
+      const seenIds = new Set<number>();
+      const uniqueDecisions: typeof decisions = [];
       for (const item of decisions) {
+        const sid = Number(item?.studentUserId);
+        if (!sid || seenIds.has(sid)) continue;
+        seenIds.add(sid);
+        uniqueDecisions.push(item);
+      }
+
+      const existingActiveRows = await queryAll<{ student_user_id: number }>(
+        `SELECT pr.student_user_id
+         FROM promotion_records pr
+         JOIN promotion_batches pb ON pb.id = pr.batch_id
+         WHERE pr.organization_id = ?
+           AND COALESCE(pr.from_session_id, pb.from_session_id) = ?
+           AND COALESCE(pr.to_session_id, pb.to_session_id) = ?
+           AND pb.status != 'reversed'`,
+        [orgId, fromSessionId, toSessionId]
+      );
+      const alreadyPromotedSet = new Set(existingActiveRows.map((r) => Number(r.student_user_id)));
+
+      const pendingDecisions = uniqueDecisions.filter(
+        (item: Record<string, unknown>) => !alreadyPromotedSet.has(Number(item.studentUserId))
+      );
+      const skippedCount = uniqueDecisions.length - pendingDecisions.length;
+
+      if (pendingDecisions.length === 0) {
+        res.status(409).json({
+          error:
+            'Selected students already have a promotion record for this session transition. Use the Edit button in Promotion History to update an existing decision.',
+        });
+        return;
+      }
+
+      // Validate overrides before running transaction
+      for (const item of pendingDecisions) {
         const studentUserId = Number(item.studentUserId);
         const decision = ['promoted', 'repeated', 'graduated', 'transferred', 'withdrawn'].includes(item.decision)
           ? String(item.decision)
@@ -2751,7 +2916,7 @@ export function registerAcademicRoutes(app: Express): void {
         );
         const batchId = batchRes.lastInsertRowid;
 
-        for (const item of decisions) {
+        for (const item of pendingDecisions) {
           const studentUserId = Number(item.studentUserId);
           const decision = ['promoted', 'repeated', 'graduated', 'transferred', 'withdrawn'].includes(item.decision)
             ? String(item.decision)
@@ -2840,8 +3005,26 @@ export function registerAcademicRoutes(app: Express): void {
                organization_id, batch_id, student_user_id, from_session_id, to_session_id,
                from_class_id, to_class_id, from_section_id, to_section_id, to_roll_number,
                examination_id, total_obtained, percentage, gpa, grade, pass_fail,
-               decision, is_override, override_reason, processed_by_user_id
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               decision, is_override, override_reason, processed_by_user_id, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+             ON CONFLICT(organization_id, student_user_id, from_session_id, to_session_id) DO UPDATE SET
+               batch_id = excluded.batch_id,
+               from_class_id = excluded.from_class_id,
+               to_class_id = excluded.to_class_id,
+               from_section_id = excluded.from_section_id,
+               to_section_id = excluded.to_section_id,
+               to_roll_number = excluded.to_roll_number,
+               examination_id = excluded.examination_id,
+               total_obtained = excluded.total_obtained,
+               percentage = excluded.percentage,
+               gpa = excluded.gpa,
+               grade = excluded.grade,
+               pass_fail = excluded.pass_fail,
+               decision = excluded.decision,
+               is_override = excluded.is_override,
+               override_reason = excluded.override_reason,
+               processed_by_user_id = excluded.processed_by_user_id,
+               updated_at = datetime('now')`,
             [
               orgId,
               batchId,
@@ -2883,17 +3066,256 @@ export function registerAcademicRoutes(app: Express): void {
           entityId: batchId,
           fieldName: 'batch_execution',
           previousValue: '',
-          newValue: `promoted:${promoted},repeated:${repeated},exam:${selectedExam?.id ?? 'none'}`,
+          newValue: `promoted:${promoted},repeated:${repeated},skipped:${skippedCount},exam:${selectedExam?.id ?? 'none'}`,
           reason: batchNotes || 'Exam-based session promotion batch',
         }, tx);
 
-        return { batchId, promoted, repeated };
+        return { batchId, promoted, repeated, skippedCount };
       });
 
-      res.status(201).json({ ...summary, message: `Promotion processed: ${summary.promoted} promoted, ${summary.repeated} repeated/retained.` });
+      const skippedSuffix = summary.skippedCount > 0
+        ? ` (${summary.skippedCount} already processed student(s) skipped — use Edit to modify existing decisions.)`
+        : '';
+      res.status(201).json({
+        ...summary,
+        message: `Promotion processed: ${summary.promoted} promoted, ${summary.repeated} repeated/retained.${skippedSuffix}`,
+      });
     } catch (err) {
       console.error('Promotion failed:', err);
       res.status(500).json({ error: 'Failed to process promotion batch.' });
+    }
+  });
+
+  app.put('/api/org/promotions/records/:recordId', requireAuth, requireRole(ACADEMIC_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const recordId = Number(req.params.recordId);
+      if (!Number.isInteger(recordId) || recordId <= 0) {
+        res.status(400).json({ error: 'Invalid promotion record ID.' });
+        return;
+      }
+
+      const existing = await queryOne<{
+        id: number;
+        batch_id: number;
+        student_user_id: number;
+        from_session_id: number;
+        to_session_id: number;
+        from_class_id: number;
+        to_class_id: number;
+        from_section_id: number | null;
+        to_section_id: number | null;
+        to_roll_number: string;
+        examination_id: number | null;
+        percentage: number | null;
+        gpa: number | null;
+        pass_fail: string;
+        decision: string;
+        override_reason: string;
+        batch_status: string;
+        student_name: string;
+      }>(
+        `SELECT pr.*,
+                COALESCE(pr.from_session_id, pb.from_session_id) as from_session_id,
+                COALESCE(pr.to_session_id, pb.to_session_id) as to_session_id,
+                COALESCE(pr.examination_id, pb.examination_id) as examination_id,
+                pb.status as batch_status,
+                u.full_name as student_name
+         FROM promotion_records pr
+         JOIN promotion_batches pb ON pb.id = pr.batch_id
+         JOIN users u ON u.id = pr.student_user_id
+         WHERE pr.id = ? AND pr.organization_id = ?`,
+        [recordId, orgId]
+      );
+
+      if (!existing) {
+        res.status(404).json({ error: 'Promotion record not found.' });
+        return;
+      }
+      if (existing.batch_status === 'reversed') {
+        res.status(400).json({ error: 'Cannot edit a promotion record from a reversed batch.' });
+        return;
+      }
+
+      const nextDecision = ['promoted', 'repeated', 'graduated', 'transferred', 'withdrawn'].includes(req.body?.decision)
+        ? String(req.body.decision)
+        : '';
+      if (!nextDecision) {
+        res.status(400).json({ error: 'Valid promotion decision is required.' });
+        return;
+      }
+
+      const requestedToClassId = req.body?.toClassId ? Number(req.body.toClassId) : existing.to_class_id;
+      const targetClassId = nextDecision === 'promoted' ? requestedToClassId : existing.from_class_id;
+      const targetSectionId =
+        req.body?.toSectionId !== undefined && req.body?.toSectionId !== '' && req.body?.toSectionId !== null
+          ? Number(req.body.toSectionId)
+          : null;
+      const nextRoll = sanitizeText(req.body?.toRollNumber, 20) || existing.to_roll_number || '';
+      const overrideReason = sanitizeText(req.body?.overrideReason ?? existing.override_reason, 240);
+
+      const clsCheck = await queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [targetClassId, orgId]);
+      if (!clsCheck) {
+        res.status(400).json({ error: 'Target class does not belong to your institution.' });
+        return;
+      }
+
+      if (targetSectionId) {
+        const secCheck = await queryOne(
+          'SELECT id FROM sections WHERE id = ? AND class_id = ? AND organization_id = ?',
+          [targetSectionId, targetClassId, orgId]
+        );
+        if (!secCheck) {
+          res.status(400).json({ error: 'Selected section does not belong to the target class.' });
+          return;
+        }
+      }
+
+      let isOverride = 0;
+      if (existing.examination_id && nextDecision === 'promoted') {
+        const [settings, examRow, resRow] = await Promise.all([
+          getInstitutionSettings(orgId),
+          queryOne<{ approval_status: string }>('SELECT approval_status FROM examinations WHERE id = ?', [existing.examination_id]),
+          queryOne<{ percentage: number; gpa: number; pass_fail: string; failed_subject_count: number }>(
+            'SELECT percentage, gpa, pass_fail, failed_subject_count FROM results WHERE examination_id = ? AND student_user_id = ? AND organization_id = ?',
+            [existing.examination_id, existing.student_user_id, orgId]
+          ),
+        ]);
+        const rules = settings.promotionRules;
+        let eligible = false;
+        if (resRow) {
+          const pct = Number(resRow.percentage || 0);
+          const gpa = Number(resRow.gpa || 0);
+          const failedCount = Number(resRow.failed_subject_count || 0);
+          const passFailOk =
+            resRow.pass_fail === 'Pass' ||
+            (rules.allowWithFailedSubjects && failedCount <= rules.maxFailedSubjects);
+          eligible =
+            passFailOk &&
+            gpa >= rules.minGpa &&
+            pct >= rules.minPercentage &&
+            (!rules.requirePublishedExam || examRow?.approval_status === 'published');
+        }
+        if (!eligible) {
+          if (overrideReason.length < 3) {
+            res.status(400).json({
+              error: 'Promoting an ineligible or failed student requires an authorization override reason (minimum 3 characters).',
+            });
+            return;
+          }
+          isOverride = 1;
+        }
+      }
+
+      await withTransaction(async (tx) => {
+        const finalSectionForNew =
+          nextDecision === 'promoted' ? targetSectionId : (targetSectionId ?? existing.from_section_id);
+
+        await execSql(
+          `UPDATE promotion_records
+           SET decision = ?,
+               to_class_id = ?,
+               to_section_id = ?,
+               to_roll_number = ?,
+               is_override = ?,
+               override_reason = ?,
+               processed_by_user_id = ?,
+               updated_at = datetime('now')
+           WHERE id = ? AND organization_id = ?`,
+          [
+            nextDecision,
+            targetClassId,
+            finalSectionForNew,
+            nextRoll,
+            isOverride,
+            nextDecision === 'promoted' ? overrideReason : '',
+            req.user!.id,
+            recordId,
+            orgId,
+          ],
+          tx
+        );
+
+        await execSql(
+          `UPDATE student_enrollments
+           SET status = ?
+           WHERE organization_id = ? AND student_user_id = ? AND session_id = ?`,
+          [nextDecision, orgId, existing.student_user_id, existing.from_session_id],
+          tx
+        );
+
+        if (nextDecision === 'promoted' || nextDecision === 'repeated') {
+          await execSql(
+            `INSERT INTO student_enrollments (organization_id, student_user_id, session_id, class_id, section_id, roll_number, status)
+             VALUES (?, ?, ?, ?, ?, ?, 'active')
+             ON CONFLICT(organization_id, student_user_id, session_id) DO UPDATE SET
+               class_id = excluded.class_id,
+               section_id = excluded.section_id,
+               roll_number = excluded.roll_number,
+               status = 'active'`,
+            [orgId, existing.student_user_id, existing.to_session_id, targetClassId, finalSectionForNew, nextRoll],
+            tx
+          );
+          await execSql(
+            `UPDATE student_profiles
+             SET session_id = ?, class_id = ?, section_id = ?, roll_number = ?, academic_status = 'active'
+             WHERE user_id = ? AND organization_id = ?`,
+            [existing.to_session_id, targetClassId, finalSectionForNew, nextRoll, existing.student_user_id, orgId],
+            tx
+          );
+        } else {
+          await execSql(
+            'DELETE FROM student_enrollments WHERE organization_id = ? AND student_user_id = ? AND session_id = ?',
+            [orgId, existing.student_user_id, existing.to_session_id],
+            tx
+          );
+          await execSql(
+            `UPDATE student_profiles
+             SET session_id = ?, class_id = ?, section_id = ?, academic_status = ?
+             WHERE user_id = ? AND organization_id = ?`,
+            [existing.from_session_id, existing.from_class_id, existing.from_section_id ?? null, nextDecision, existing.student_user_id, orgId],
+            tx
+          );
+        }
+
+        const counts = await queryOne<{ promoted_cnt: number; repeated_cnt: number }>(
+          `SELECT
+             SUM(CASE WHEN decision = 'promoted' THEN 1 ELSE 0 END) as promoted_cnt,
+             SUM(CASE WHEN decision != 'promoted' THEN 1 ELSE 0 END) as repeated_cnt
+           FROM promotion_records
+           WHERE batch_id = ? AND organization_id = ?`,
+          [existing.batch_id, orgId],
+          tx
+        );
+        await execSql(
+          'UPDATE promotion_batches SET total_promoted = ?, total_repeated = ? WHERE id = ?',
+          [Number(counts?.promoted_cnt || 0), Number(counts?.repeated_cnt || 0), existing.batch_id],
+          tx
+        );
+
+        await logAuditEvent(
+          {
+            organizationId: orgId,
+            actor: req.user!,
+            actionType: 'UPDATE',
+            module: 'Promotion',
+            entityType: 'PromotionRecord',
+            entityId: recordId,
+            entityLabel: existing.student_name,
+            fieldName: 'decision',
+            previousValue: `${existing.decision} (class:${existing.to_class_id})`,
+            newValue: `${nextDecision} (class:${targetClassId})`,
+            reason: overrideReason || 'Admin edited promotion decision',
+            ipAddress: getClientIp(req),
+          },
+          tx
+        );
+      });
+
+      res.json({ message: `Updated promotion decision for ${existing.student_name} to ${nextDecision}.` });
+    } catch (err) {
+      console.error('Update promotion record failed:', err);
+      res.status(500).json({ error: 'Failed to update promotion record.' });
     }
   });
 
@@ -3192,6 +3614,99 @@ export function registerAcademicRoutes(app: Express): void {
     } catch (err) {
       console.error('Guardian dashboard failed:', err);
       res.status(500).json({ error: 'Failed to load guardian portal.' });
+    }
+  });
+
+  // =========================================================================
+  // ADMIN STUDENT ACADEMIC HISTORY ARCHIVE & SEARCH
+  // =========================================================================
+
+  app.get('/api/org/academic-history/search', requireAuth, requireRole(ACADEMIC_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const rawQuery = sanitizeText(
+        (typeof req.query.studentId === 'string' && req.query.studentId) ||
+          (typeof req.query.q === 'string' && req.query.q) ||
+          '',
+        80
+      );
+      const requestedStudentUserId = req.query.studentUserId ? Number(req.query.studentUserId) : null;
+
+      const baseSelect = `
+        SELECT u.id, u.full_name, u.email, u.status,
+               sp.student_code, sp.admission_number, sp.roll_number,
+               sp.academic_status, sp.is_archived,
+               COALESCE(NULLIF(sp.admission_date, ''), sp.enrollment_date) as admission_date,
+               c.name as class_name, sec.name as section_name, ses.name as session_name
+        FROM users u
+        JOIN user_roles ur ON ur.user_id = u.id
+        JOIN roles r ON r.id = ur.role_id AND r.name = 'student'
+        JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
+        LEFT JOIN classes c ON c.id = sp.class_id
+        LEFT JOIN sections sec ON sec.id = sp.section_id
+        LEFT JOIN academic_sessions ses ON ses.id = sp.session_id
+        WHERE u.organization_id = ?
+      `;
+
+      let matches: Array<Record<string, unknown>> = [];
+      let selectedUserId: number | null = null;
+
+      if (requestedStudentUserId && Number.isInteger(requestedStudentUserId) && requestedStudentUserId > 0) {
+        const directRow = await queryOne<Record<string, unknown>>(
+          `${baseSelect} AND u.id = ?`,
+          [orgId, requestedStudentUserId]
+        );
+        if (!directRow) {
+          res.status(404).json({ error: 'Student not found in your institution.' });
+          return;
+        }
+        matches = [directRow];
+        selectedUserId = Number(directRow.id);
+      } else if (rawQuery) {
+        const exactRow = await queryOne<Record<string, unknown>>(
+          `${baseSelect} AND (LOWER(sp.student_code) = LOWER(?) OR LOWER(sp.admission_number) = LOWER(?)) LIMIT 1`,
+          [orgId, rawQuery, rawQuery]
+        );
+        const likePattern = `%${rawQuery.toLowerCase()}%`;
+        matches = await queryAll<Record<string, unknown>>(
+          `${baseSelect}
+           AND (
+             LOWER(sp.student_code) LIKE ?
+             OR LOWER(sp.admission_number) LIKE ?
+             OR LOWER(u.full_name) LIKE ?
+           )
+           ORDER BY
+             CASE WHEN LOWER(sp.student_code) = LOWER(?) THEN 0
+                  WHEN LOWER(sp.admission_number) = LOWER(?) THEN 1
+                  ELSE 2 END,
+             u.full_name ASC
+           LIMIT 40`,
+          [orgId, likePattern, likePattern, likePattern, rawQuery, rawQuery]
+        );
+        if (exactRow) {
+          selectedUserId = Number(exactRow.id);
+        } else if (matches.length === 1) {
+          selectedUserId = Number(matches[0].id);
+        }
+      } else {
+        matches = await queryAll<Record<string, unknown>>(
+          `${baseSelect} ORDER BY u.id DESC LIMIT 40`,
+          [orgId]
+        );
+      }
+
+      const history = selectedUserId
+        ? await buildStudentAcademicHistory(orgId, selectedUserId, true)
+        : null;
+
+      res.json({
+        query: rawQuery,
+        matches,
+        history,
+      });
+    } catch (err) {
+      console.error('Admin academic history search failed:', err);
+      res.status(500).json({ error: 'Failed to search student academic history.' });
     }
   });
 }

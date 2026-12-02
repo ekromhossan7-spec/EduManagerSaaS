@@ -1,6 +1,10 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { ResultRecord, TabulationResponse } from '../types/index.ts';
+import type {
+  ResultRecord,
+  StudentAcademicHistoryResponse,
+  TabulationResponse,
+} from '../types/index.ts';
 
 export interface PdfReportColumn {
   key: string;
@@ -1396,4 +1400,230 @@ export async function downloadTabulationSheetPdf(data: TabulationResponse): Prom
   }
 
   triggerPdfDownload(doc, `Tabulation-${exam.class_name || 'class'}-${exam.name}`);
+}
+
+export async function downloadAcademicTranscriptPdf(
+  history: StudentAcademicHistoryResponse
+): Promise<void> {
+  const { organization, student, timeline, enableMeritRank } = history;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentWidth = pageWidth - marginX * 2;
+  let cursorY = 13;
+
+  const orgName = organization?.name || 'Academic Institution';
+  const logoDataUrl = await loadImageAsPngDataUrl(organization?.logo_url);
+  const logoSize = 12;
+
+  if (logoDataUrl) {
+    try {
+      doc.addImage(logoDataUrl, 'PNG', marginX, cursorY, logoSize, logoSize);
+    } catch {
+      drawMonogramBadge(doc, marginX, cursorY, logoSize, orgName);
+    }
+  } else {
+    drawMonogramBadge(doc, marginX, cursorY, logoSize, orgName);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    sanitizePdfText(organization?.code ? `${orgName} (${organization.code})` : orgName),
+    marginX + logoSize + 4,
+    cursorY + 4.5,
+    { maxWidth: contentWidth * 0.56 }
+  );
+
+  const contactLine = [organization?.address, organization?.phone, organization?.email]
+    .filter((v) => v && String(v).trim())
+    .join(' · ');
+  if (contactLine) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(sanitizePdfText(contactLine), marginX + logoSize + 4, cursorY + 9.5, {
+      maxWidth: contentWidth * 0.56,
+    });
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('ACADEMIC HISTORY & TRANSCRIPT', pageWidth - marginX, cursorY + 4.5, {
+    align: 'right',
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Generated: ${new Date().toISOString().slice(0, 10)}`, pageWidth - marginX, cursorY + 9.5, {
+    align: 'right',
+  });
+
+  cursorY += logoSize + 4;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
+  cursorY += 5;
+
+  // Student Summary Card
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX, bottom: 16 },
+    head: [[{ content: 'Student Academic Profile Summary', colSpan: 4 }]],
+    body: [
+      ['Student Name', sanitizePdfText(student.full_name), 'Student ID', sanitizePdfText(student.student_code)],
+      ['Admission No', sanitizePdfText(student.admission_number), 'Admission Date', sanitizePdfText(student.initial_admission_date || student.admission_date)],
+      ["Father's Name", sanitizePdfText(student.father_name), "Mother's Name", sanitizePdfText(student.mother_name)],
+      ['Initial Class', sanitizePdfText(student.initial_class_name), 'Current Class', `${sanitizePdfText(student.current_class_name)}${student.current_section_name ? ` (${sanitizePdfText(student.current_section_name)})` : ''}`],
+      ['Current Session', sanitizePdfText(student.current_session_name), 'Current Status', sanitizePdfText(student.academic_status || student.status).toUpperCase()],
+    ],
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.2,
+      cellPadding: 2,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: contentWidth * 0.2 },
+      1: { cellWidth: contentWidth * 0.3 },
+      2: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: contentWidth * 0.2 },
+      3: { cellWidth: contentWidth * 0.3 },
+    },
+  });
+
+  cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 35) + 5;
+
+  // Chronological Academic Timeline Table
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX, bottom: 16 },
+    head: [['Session', 'Class & Section', 'Roll', 'Academic Status', 'Progression Decision']],
+    body:
+      timeline.length > 0
+        ? timeline.map((item) => [
+            sanitizePdfText(item.session_name),
+            `${sanitizePdfText(item.class_name)}${item.section_name ? ` (${sanitizePdfText(item.section_name)})` : ''}`,
+            sanitizePdfText(item.roll_number),
+            sanitizePdfText(item.academic_status).toUpperCase(),
+            item.promotion_decision
+              ? `${sanitizePdfText(item.promotion_decision.decision).toUpperCase()} -> ${sanitizePdfText(item.promotion_decision.to_class_name)} (${sanitizePdfText(item.promotion_decision.to_session_name)})`
+              : item.is_current
+                ? 'CURRENT ENROLLMENT'
+                : sanitizePdfText(item.entry_event),
+          ])
+        : [[{ content: 'No academic timeline records found.', colSpan: 5 }]],
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8,
+      cellPadding: 2,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+  });
+
+  cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 30) + 6;
+
+  // Examination-by-examination subject breakdown
+  for (const ses of timeline) {
+    if (!ses.examinations || ses.examinations.length === 0) continue;
+    for (const exam of ses.examinations) {
+      if (cursorY > pageHeight - 55) {
+        doc.addPage();
+        cursorY = 14;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        sanitizePdfText(
+          `${ses.session_name} | ${ses.class_name} - ${exam.examination_name} (${exam.pass_fail}, GPA ${Number(exam.gpa || 0).toFixed(2)}, Grade ${exam.grade}, ${Number(exam.percentage || 0).toFixed(1)}%${enableMeritRank && exam.merit_rank ? `, Rank #${exam.merit_rank}` : ''})`
+        ),
+        marginX,
+        cursorY,
+        { maxWidth: contentWidth }
+      );
+      cursorY += 3;
+
+      const subjects = exam.subject_marks || [];
+      autoTable(doc, {
+        startY: cursorY,
+        margin: { left: marginX, right: marginX, bottom: 16 },
+        head: [['Subject', 'Full Marks', 'Pass Marks', 'Obtained', 'Grade', 'GPA', 'Status']],
+        body:
+          subjects.length > 0
+            ? subjects.map((sm) => [
+                `${sanitizePdfText(sm.subject_name)} (${sanitizePdfText(sm.subject_code)})`,
+                String(sm.full_marks),
+                String(sm.pass_marks),
+                String(sm.obtained_marks),
+                sanitizePdfText(sm.subject_grade || '—'),
+                sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—',
+                sanitizePdfText(sm.subject_pass_fail || (Number(sm.obtained_marks) >= Number(sm.pass_marks) ? 'Pass' : 'Fail')),
+              ])
+            : [[{ content: 'No subject-wise marks recorded.', colSpan: 7 }]],
+        foot: [
+          [
+            { content: 'Examination Summary', styles: { fontStyle: 'bold' as const } },
+            { content: String(exam.total_full), styles: { halign: 'right' as const, fontStyle: 'bold' as const } },
+            { content: '—', styles: { halign: 'right' as const } },
+            { content: String(exam.total_obtained), styles: { halign: 'right' as const, fontStyle: 'bold' as const } },
+            { content: sanitizePdfText(exam.grade), styles: { halign: 'center' as const, fontStyle: 'bold' as const } },
+            { content: Number(exam.gpa || 0).toFixed(2), styles: { halign: 'right' as const, fontStyle: 'bold' as const } },
+            { content: sanitizePdfText(exam.pass_fail).toUpperCase(), styles: { halign: 'center' as const, fontStyle: 'bold' as const } },
+          ],
+        ],
+        theme: 'grid',
+        styles: {
+          font: 'helvetica',
+          fontSize: 7.8,
+          cellPadding: 1.9,
+          textColor: [30, 41, 59],
+          lineColor: [226, 232, 240],
+          lineWidth: 0.2,
+        },
+        headStyles: { fillColor: [241, 245, 249], textColor: [51, 65, 85], fontStyle: 'bold' },
+        footStyles: { fillColor: [248, 250, 252], textColor: [15, 23, 42], fontStyle: 'bold' },
+        columnStyles: {
+          1: { halign: 'right' },
+          2: { halign: 'right' },
+          3: { halign: 'right', fontStyle: 'bold' },
+          4: { halign: 'center' },
+          5: { halign: 'right' },
+          6: { halign: 'center' },
+        },
+      });
+      cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 28) + 6;
+    }
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(marginX, pageHeight - 12, pageWidth - marginX, pageHeight - 12);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `${sanitizePdfText(orgName)} — Official Academic History (${sanitizePdfText(student.student_code)})`,
+      marginX,
+      pageHeight - 7.5
+    );
+    doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 7.5, { align: 'right' });
+  }
+
+  triggerPdfDownload(doc, `Academic-History-${student.student_code || student.full_name || 'student'}`);
 }
