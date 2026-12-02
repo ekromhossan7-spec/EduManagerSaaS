@@ -7,7 +7,9 @@ const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
 
 let dbUrl = tursoUrl;
 if (!dbUrl) {
-  const dataDir = path.resolve(process.cwd(), 'data');
+  const dataDir = process.env.VERCEL
+    ? path.join('/tmp', 'edumanage-data')
+    : path.resolve(process.cwd(), 'data');
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }

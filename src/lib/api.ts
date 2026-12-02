@@ -51,9 +51,11 @@ export async function apiFetch<T>(
     const rawText = await response.text().catch(() => '');
     const looksLikeHtml = rawText.trimStart().startsWith('<');
     throw new ApiError(
-      looksLikeHtml
-        ? 'API server unreachable: received HTML instead of JSON. Deploy the Node.js backend (server.ts) or set VITE_API_BASE_URL.'
-        : `Unexpected non-JSON response (${response.status}).`,
+      response.status === 405
+        ? 'Backend API unavailable (HTTP 405): static hosting cannot run server routes. Deploy the Node.js server (server.ts) or configure VITE_API_BASE_URL.'
+        : looksLikeHtml
+          ? 'API server unreachable: received HTML instead of JSON. Deploy the Node.js backend (server.ts) or set VITE_API_BASE_URL.'
+          : `Unexpected non-JSON response (${response.status}).`,
       response.status || 502
     );
   }
