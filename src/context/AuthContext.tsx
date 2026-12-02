@@ -6,6 +6,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   isBooting: boolean;
   needsSuperAdminSetup: boolean;
+  configError: string;
   toasts: ToastItem[];
   addToast: (type: ToastItem['type'], title: string, message?: string) => void;
   removeToast: (id: string) => void;
@@ -22,6 +23,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isBooting, setIsBooting] = useState(true);
   const [needsSuperAdminSetup, setNeedsSuperAdminSetup] = useState(false);
+  const [configError, setConfigError] = useState('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const removeToast = useCallback((id: string) => {
@@ -49,9 +51,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     (async () => {
       try {
-        const bootstrap = await apiFetch<{ needsSuperAdminSetup: boolean }>('/api/auth/bootstrap-status').catch(() => ({
-          needsSuperAdminSetup: false,
-        }));
+        const bootstrap = await apiFetch<{ needsSuperAdminSetup: boolean }>('/api/auth/bootstrap-status').catch((err) => {
+          if (active && err instanceof Error && err.message) {
+            setConfigError(err.message);
+          }
+          return { needsSuperAdminSetup: false };
+        });
         if (!active) return;
         setNeedsSuperAdminSetup(Boolean(bootstrap?.needsSuperAdminSetup));
 
@@ -133,6 +138,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         isBooting,
         needsSuperAdminSetup,
+        configError,
         toasts,
         addToast,
         removeToast,

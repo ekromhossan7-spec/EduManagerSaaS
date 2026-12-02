@@ -27,13 +27,22 @@ export function createApiApp(options: { ensureDbOnRequest?: boolean } = {}): Exp
   });
 
   if (options.ensureDbOnRequest) {
-    app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
+    app.use('/api', async (_req: Request, res: Response, next: NextFunction) => {
       try {
         await ensureDatabaseInitialized();
-        next();
       } catch (err) {
-        next(err);
+        console.error('Database initialization failed:', err);
+        const detail = err instanceof Error ? err.message : '';
+        const msg =
+          detail.includes('TURSO_DATABASE_URL')
+            ? detail
+            : detail
+              ? `Database connection failed (${detail.slice(0, 140)}). Check TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel Environment Variables.`
+              : 'Database service unavailable. Verify TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.';
+        res.status(503).json({ error: msg });
+        return;
       }
+      next();
     });
   }
 

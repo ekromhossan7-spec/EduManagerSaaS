@@ -2,21 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
 
-const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
-const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
+const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim().replace(/^["']|["']$/g, '');
+const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim().replace(/^["']|["']$/g, '');
+const isVercelRuntime = Boolean(process.env.VERCEL);
+
+export const isRemoteTurso = Boolean(tursoUrl) && !tursoUrl.startsWith('file:');
 
 let dbUrl = tursoUrl;
 if (!dbUrl) {
-  const dataDir = process.env.VERCEL
-    ? path.join('/tmp', 'edumanage-data')
-    : path.resolve(process.cwd(), 'data');
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+  if (isVercelRuntime) {
+    // Placeholder client URL; initializeDatabase() immediately fails fast with a clear configuration error.
+    dbUrl = ':memory:';
+  } else {
+    const dataDir = path.resolve(process.cwd(), 'data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    dbUrl = `file:${path.join(dataDir, 'edumanage.db')}`;
   }
-  dbUrl = `file:${path.join(dataDir, 'edumanage.db')}`;
 }
-
-export const isRemoteTurso = Boolean(tursoUrl) && !tursoUrl.startsWith('file:');
 
 export const db: Client = createClient({
   url: dbUrl,
@@ -196,17 +200,41 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
+const SCHEMA_VERSION = 'v6_2026_12_01';
+
 let initPromise: Promise<void> | null = null;
 
 export async function initializeDatabase(): Promise<void> {
   if (initPromise) return initPromise;
   initPromise = (async () => {
+    if (isVercelRuntime && !isRemoteTurso) {
+      throw new Error(
+        'Database not configured for Vercel: add TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel -> Project Settings -> Environment Variables and redeploy.'
+      );
+    }
+
     await db.execute('PRAGMA foreign_keys = ON');
     if (!isRemoteTurso) {
       await db.execute('PRAGMA journal_mode = WAL');
     }
 
+    // Fast path for warm/cold serverless starts once schema is already initialized
+    try {
+      const ver = await queryOne<{ value: string }>(
+        "SELECT value FROM system_meta WHERE key = 'schema_version'"
+      );
+      if (ver?.value === SCHEMA_VERSION) {
+        return;
+      }
+    } catch {
+      // system_meta does not exist yet on first initialization
+    }
+
     await db.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS system_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS organizations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
@@ -985,6 +1013,11 @@ export async function initializeDatabase(): Promise<void> {
 
     await seedReferenceData();
     await backfillLegacyPaymentsAndHeads();
+
+    await execSql(
+      "INSERT OR REPLACE INTO system_meta (key, value) VALUES ('schema_version', ?)",
+      [SCHEMA_VERSION]
+    );
   })();
 
   try {

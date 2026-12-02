@@ -5,7 +5,7 @@ import { useUiConfig } from '../context/ThemeUiContext.tsx';
 import { ApiError } from '../lib/api.ts';
 
 export function AuthPage() {
-  const { needsSuperAdminSetup, login, setupSuperAdmin, addToast } = useAuth();
+  const { needsSuperAdminSetup, configError, login, setupSuperAdmin, addToast } = useAuth();
   const { loginPageConfig } = useUiConfig();
   const [mode, setMode] = useState<AuthMode>(needsSuperAdminSetup ? 'setup' : 'login');
 
@@ -96,7 +96,7 @@ export function AuthPage() {
       onSetupConfirmPasswordChange={setSetupConfirmPassword}
       onSubmitSetup={handleSetupSuperAdmin}
       submitting={submitting}
-      errorMsg={errorMsg}
+      errorMsg={errorMsg || configError}
     />
   );
 }
