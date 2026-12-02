@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Printer, X } from 'lucide-react';
+import { Download, Printer, X } from 'lucide-react';
+import { downloadTableReportPdf } from '../../lib/pdf.ts';
 
 interface StudentPdfReportModalProps {
   isOpen: boolean;
@@ -31,6 +32,7 @@ export const StudentPdfReportModal: React.FC<StudentPdfReportModalProps> = ({
   students,
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   if (!isOpen) return null;
 
@@ -42,6 +44,47 @@ export const StudentPdfReportModal: React.FC<StudentPdfReportModalProps> = ({
     .join('')
     .toUpperCase();
 
+  const handleDownloadPdf = async () => {
+    setDownloading(true);
+    try {
+      await downloadTableReportPdf({
+        filename: `student-report-${new Date().toISOString().slice(0, 10)}`,
+        title,
+        subtitle,
+        institutionName,
+        institutionCode,
+        institutionLogoUrl: logoFailed ? undefined : institutionLogoUrl,
+        institutionAddress,
+        institutionPhone,
+        dateRangePrefix: 'Applied Filters',
+        dateRangeLabel: filtersSummary || 'All Active Students',
+        totalRecordsLabel: 'Total Students',
+        totalCount,
+        columns: [
+          { key: 'student_code', label: 'Student ID', mono: true },
+          { key: 'admission_number', label: 'Admission No', mono: true },
+          { key: 'full_name', label: 'Student Name' },
+          { key: 'class_section', label: 'Class / Section' },
+          { key: 'roll_number', label: 'Roll', mono: true },
+          { key: 'guardian_contact', label: 'Guardian Contact', mono: true },
+          { key: 'status', label: 'Status' },
+        ],
+        rows: students.map((st) => ({
+          student_code: String(st.student_code || '—'),
+          admission_number: String(st.admission_number || '—'),
+          full_name: String(st.full_name || '—'),
+          class_section: `${String(st.class_name || 'Unassigned')}${st.section_name ? ` (${String(st.section_name)})` : ''}`,
+          roll_number: String(st.roll_number || '—'),
+          guardian_contact: String(st.guardian_phone || st.father_mobile || st.mobile || '—'),
+          status: String(st.status || 'active'),
+        })),
+        footerNote: `${institutionName} — Official Student Information & Admission Record`,
+      });
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0">
       <div
@@ -50,17 +93,26 @@ export const StudentPdfReportModal: React.FC<StudentPdfReportModalProps> = ({
       >
         <div className="no-print sticky top-0 z-10 bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between gap-3">
           <div>
-            <p className="text-sm font-semibold text-slate-900">Student Report Print & PDF Preview</p>
-            <p className="text-xs text-slate-500">Use your browser's Print dialog and choose "Save as PDF" for official records.</p>
+            <p className="text-sm font-semibold text-slate-900">Student Report Print &amp; PDF Preview</p>
+            <p className="text-xs text-slate-500">Download the PDF directly or print this formatted student report.</p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={handleDownloadPdf}
+              disabled={downloading}
+              className="px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              {downloading ? 'Generating PDF...' : 'Download PDF'}
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
-              className="px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="px-3.5 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-4 h-4" />
-              Print / Save as PDF
+              Print
             </button>
             <button
               type="button"

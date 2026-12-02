@@ -4,6 +4,7 @@ import {
   Building2,
   CheckCircle2,
   CreditCard,
+  Download,
   FileText,
   Landmark,
   Plus,
@@ -25,6 +26,7 @@ import { IncomeExpenseSection } from './IncomeExpenseSection.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useUiConfig } from '../../context/ThemeUiContext.tsx';
 import { ApiError, apiFetch } from '../../lib/api.ts';
+import { downloadFeeInvoicePdf } from '../../lib/pdf.ts';
 import type { CsvColumnDef } from '../../lib/csv.ts';
 import type {
   AcademicSessionRecord,
@@ -3459,13 +3461,23 @@ function InvoiceModal({
   onClose: () => void;
   data: InvoicePayload | null;
 }) {
+  const [downloading, setDownloading] = useState(false);
   if (!data) return null;
   const { organization, invoice, items } = data;
+
+  const handleDownloadPdf = async () => {
+    setDownloading(true);
+    try {
+      await downloadFeeInvoicePdf(data);
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   return (
     <Modal open={open} onClose={onClose} title={`Payment Invoice · ${invoice.invoice_number}`} maxWidth="lg">
       <div className="space-y-5">
-        <div className="border border-slate-200 rounded-lg p-6 bg-white space-y-5 print:border-0">
+        <div id="print-report-root" className="border border-slate-200 rounded-lg p-6 bg-white space-y-5 print:border-0">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-200">
             <div className="flex items-center gap-3">
               {organization.logo_url && (
@@ -3563,7 +3575,7 @@ function InvoiceModal({
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 print:hidden">
+        <div className="no-print flex justify-end gap-2 print:hidden">
           <button
             type="button"
             onClick={onClose}
@@ -3574,10 +3586,19 @@ function InvoiceModal({
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print Invoice</span>
+            <span>Print</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={downloading}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{downloading ? 'Generating PDF...' : 'Download PDF'}</span>
           </button>
         </div>
       </div>

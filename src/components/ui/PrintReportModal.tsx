@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Printer, X } from 'lucide-react';
+import { Download, Printer, X } from 'lucide-react';
+import { downloadTableReportPdf } from '../../lib/pdf.ts';
 
 export interface PrintReportColumn {
   key: string;
@@ -16,6 +17,7 @@ export interface PrintReportSummaryItem {
 interface PrintReportModalProps {
   isOpen: boolean;
   onClose: () => void;
+  filename?: string;
   title: string;
   subtitle?: string;
   institutionName: string;
@@ -34,6 +36,7 @@ interface PrintReportModalProps {
 export const PrintReportModal: React.FC<PrintReportModalProps> = ({
   isOpen,
   onClose,
+  filename,
   title,
   subtitle,
   institutionName,
@@ -49,6 +52,7 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
   footerNote,
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   if (!isOpen) return null;
 
@@ -60,6 +64,30 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
     .join('')
     .toUpperCase();
 
+  const handleDownloadPdf = async () => {
+    setDownloading(true);
+    try {
+      await downloadTableReportPdf({
+        filename,
+        title,
+        subtitle,
+        institutionName,
+        institutionCode,
+        institutionLogoUrl: logoFailed ? undefined : institutionLogoUrl,
+        institutionAddress,
+        institutionPhone,
+        dateRangeLabel,
+        generatedBy,
+        summaryItems,
+        columns,
+        rows,
+        footerNote,
+      });
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0">
       <div
@@ -68,17 +96,26 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
       >
         <div className="no-print sticky top-0 z-10 bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between gap-3">
           <div>
-            <p className="text-sm font-semibold text-slate-900">Print & PDF Preview — {title}</p>
-            <p className="text-xs text-slate-500">Use your browser's Print dialog and choose "Save as PDF" for official records.</p>
+            <p className="text-sm font-semibold text-slate-900">Print &amp; PDF Preview — {title}</p>
+            <p className="text-xs text-slate-500">Download the PDF directly or print this formatted report.</p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={handleDownloadPdf}
+              disabled={downloading}
+              className="px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              {downloading ? 'Generating PDF...' : 'Download PDF'}
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
-              className="px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="px-3.5 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-4 h-4" />
-              Print / Save as PDF
+              Print
             </button>
             <button
               type="button"
