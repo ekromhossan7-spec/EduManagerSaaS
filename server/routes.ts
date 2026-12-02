@@ -9,6 +9,7 @@ import {
   getClientIp,
   getEnvSuperAdminConfig,
   hashPassword,
+  hashSessionToken,
   hasSuperAdminInDb,
   loadUserById,
   logActivity,
@@ -277,9 +278,11 @@ export function registerRoutes(app: Express): void {
         );
       }
 
+      const envAdmin = getEnvSuperAdminConfig();
       res.json({
         user,
         roleProfile: roleProfile || null,
+        passwordManagedByEnv: Boolean(envAdmin && user.email === envAdmin.email),
       });
     } catch (err) {
       console.error('Profile fetch failed:', err);
@@ -439,6 +442,15 @@ export function registerRoutes(app: Express): void {
 
   app.patch('/api/profile/password', requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      const envAdmin = getEnvSuperAdminConfig();
+      if (envAdmin && req.user!.email === envAdmin.email) {
+        res.status(400).json({
+          error:
+            'This Super Admin password is managed by the SUPER_ADMIN_PASSWORD environment secret. Update SUPER_ADMIN_PASSWORD in Settings -> Secrets (or clear it to manage your password in-app).',
+        });
+        return;
+      }
+
       const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
       const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
@@ -463,6 +475,13 @@ export function registerRoutes(app: Express): void {
         hashPassword(newPassword),
         req.user!.id,
       ]);
+
+      if (req.sessionToken) {
+        await execSql('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', [
+          req.user!.id,
+          hashSessionToken(req.sessionToken),
+        ]);
+      }
 
       await logAuditEvent({
         organizationId: req.user!.organizationId ?? null,
@@ -1225,6 +1244,14 @@ export function registerRoutes(app: Express): void {
         return;
       }
       const target = await loadUserById(userId);
+      const envAdmin = getEnvSuperAdminConfig();
+      if (envAdmin && target && target.email === envAdmin.email) {
+        res.status(400).json({
+          error:
+            'This Super Admin password is managed by the SUPER_ADMIN_PASSWORD environment secret. Update SUPER_ADMIN_PASSWORD in Settings -> Secrets.',
+        });
+        return;
+      }
       await execSql("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?", [
         hashPassword(newPassword),
         userId,

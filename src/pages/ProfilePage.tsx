@@ -28,16 +28,22 @@ export function ProfilePage() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordManagedByEnv, setPasswordManagedByEnv] = useState(false);
 
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const res = await apiFetch<{ user: AuthUser; roleProfile: Record<string, string | number | null> | null }>('/api/profile');
+        const res = await apiFetch<{
+          user: AuthUser;
+          roleProfile: Record<string, string | number | null> | null;
+          passwordManagedByEnv?: boolean;
+        }>('/api/profile');
         if (!active) return;
         setUserDirect(res.user);
         setFullName(res.user.fullName);
         setRoleProfile(res.roleProfile);
+        setPasswordManagedByEnv(Boolean(res.passwordManagedByEnv));
       } catch (err) {
         addToast('error', 'Failed to load profile', err instanceof ApiError ? err.message : undefined);
       } finally {
@@ -322,50 +328,64 @@ export function ProfilePage() {
           <h2 className="text-base font-semibold text-slate-900">Change Password</h2>
         </div>
 
-        <div className="grid sm:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Current Password</label>
-            <input
-              type="password"
-              required
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-            />
+        {passwordManagedByEnv ? (
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 space-y-1">
+            <p className="font-medium">Managed by environment secret</p>
+            <p className="text-xs text-amber-800">
+              Sign-in for this Super Admin account is currently controlled by the{' '}
+              <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">SUPER_ADMIN_PASSWORD</code> secret.
+              Update <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">SUPER_ADMIN_PASSWORD</code> in{' '}
+              <span className="font-medium">Settings → Secrets</span> (or remove it to manage your password here).
+            </p>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">New Password</label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Confirm New Password</label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={confirmNewPassword}
-              onChange={(e) => setConfirmNewPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-            />
-          </div>
-        </div>
+        ) : (
+          <>
+            <div className="grid sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                />
+              </div>
+            </div>
 
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={savingPassword}
-            className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-60 whitespace-nowrap"
-          >
-            {savingPassword ? 'Updating...' : 'Update Password'}
-          </button>
-        </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingPassword}
+                className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-60 whitespace-nowrap"
+              >
+                {savingPassword ? 'Updating...' : 'Update Password'}
+              </button>
+            </div>
+          </>
+        )}
       </form>
     </div>
   );

@@ -55,7 +55,25 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
   const reloadUiConfig = useCallback(async () => {
     try {
       const data = await apiFetch<EffectiveUiConfigResponse>('/api/ui-config/effective');
-      setConfig(data);
+      if (data && typeof data === 'object') {
+        setConfig({
+          scope: data.scope || 'global',
+          organizationId: data.organizationId,
+          brandColor: data.brandColor || '#1d4ed8',
+          logoUrl: data.logoUrl || '',
+          effectiveTheme: data.effectiveTheme && typeof data.effectiveTheme === 'object' ? data.effectiveTheme : {},
+          effectiveTextOverrides:
+            data.effectiveTextOverrides && typeof data.effectiveTextOverrides === 'object'
+              ? data.effectiveTextOverrides
+              : {},
+          globalTheme: data.globalTheme && typeof data.globalTheme === 'object' ? data.globalTheme : {},
+          globalTextOverrides:
+            data.globalTextOverrides && typeof data.globalTextOverrides === 'object'
+              ? data.globalTextOverrides
+              : {},
+          canCustomizeUi: Boolean(data.canCustomizeUi),
+        });
+      }
     } catch {
       // keep safe defaults
     }
@@ -64,7 +82,9 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
   const reloadLoginConfig = useCallback(async () => {
     try {
       const data = await apiFetch<{ config: Partial<LoginPageConfig> }>('/api/login-config');
-      setLoginPageConfig(mergeLoginPageConfig(data.config));
+      if (data && data.config && typeof data.config === 'object') {
+        setLoginPageConfig(mergeLoginPageConfig(data.config));
+      }
     } catch {
       // keep safe defaults
     }
@@ -124,20 +144,23 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
       ? user.organizationLogoUrl || config.logoUrl || ''
       : '';
 
+  const safeEffectiveTheme = config.effectiveTheme ?? {};
+  const safeEffectiveTextOverrides = config.effectiveTextOverrides ?? {};
+
   const themedStyleVars = useMemo(() => {
     if (!isThemedScope) return {} as React.CSSProperties;
-    return buildThemeCssVariables(config.effectiveTheme, effectiveBrandColor) as React.CSSProperties;
-  }, [isThemedScope, config.effectiveTheme, effectiveBrandColor]);
+    return buildThemeCssVariables(safeEffectiveTheme, effectiveBrandColor) as React.CSSProperties;
+  }, [isThemedScope, safeEffectiveTheme, effectiveBrandColor]);
 
   const t = useCallback(
     (key: string, fallback?: string): string => {
       if (isThemedScope) {
-        const override = config.effectiveTextOverrides[key];
+        const override = safeEffectiveTextOverrides[key];
         if (override && override.trim()) return override;
       }
       return fallback ?? DEFAULT_MAP.get(key) ?? key;
     },
-    [isThemedScope, config.effectiveTextOverrides]
+    [isThemedScope, safeEffectiveTextOverrides]
   );
 
   return (
@@ -146,8 +169,8 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
         scope: config.scope,
         brandColor: effectiveBrandColor,
         logoUrl: effectiveLogoUrl,
-        effectiveTheme: config.effectiveTheme,
-        effectiveTextOverrides: config.effectiveTextOverrides,
+        effectiveTheme: safeEffectiveTheme,
+        effectiveTextOverrides: safeEffectiveTextOverrides,
         globalTheme: config.globalTheme || {},
         globalTextOverrides: config.globalTextOverrides || {},
         isThemedScope,

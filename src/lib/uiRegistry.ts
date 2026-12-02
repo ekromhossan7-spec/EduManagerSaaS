@@ -194,7 +194,11 @@ export function getContrastingTextColor(hex: string): string {
   return luminance > 0.65 ? '#0f172a' : '#ffffff';
 }
 
-export function buildThemeCssVariables(theme: UiThemeConfig, fallbackBrandColor = '#1d4ed8'): Record<string, string> {
+export function buildThemeCssVariables(
+  themeInput: UiThemeConfig | null | undefined = {},
+  fallbackBrandColor = '#1d4ed8'
+): Record<string, string> {
+  const theme = themeInput ?? {};
   const primary = theme.primaryColor || fallbackBrandColor || DEFAULT_UI_THEME.primaryColor;
   const primaryHover = theme.primaryHoverColor || mixHexColors(primary, '#0f172a', 0.82);
   const primaryText = theme.primaryTextColor || getContrastingTextColor(primary);

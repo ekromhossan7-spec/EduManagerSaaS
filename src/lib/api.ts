@@ -17,6 +17,8 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
@@ -31,16 +33,32 @@ export async function apiFetch<T>(
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
 
-  const response = await fetch(path, {
+  const targetUrl =
+    API_BASE_URL && path.startsWith('/')
+      ? `${API_BASE_URL}${path}`
+      : path;
+
+  const response = await fetch(targetUrl, {
     ...options,
     headers,
     credentials: 'include',
   });
 
-  const contentType = response.headers.get('content-type') || '';
-  const data = contentType.includes('application/json')
-    ? await response.json()
-    : { error: await response.text() };
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+
+  if (!isJson) {
+    const rawText = await response.text().catch(() => '');
+    const looksLikeHtml = rawText.trimStart().startsWith('<');
+    throw new ApiError(
+      looksLikeHtml
+        ? 'API server unreachable: received HTML instead of JSON. Deploy the Node.js backend (server.ts) or set VITE_API_BASE_URL.'
+        : `Unexpected non-JSON response (${response.status}).`,
+      response.status || 502
+    );
+  }
+
+  const data = await response.json();
 
   if (!response.ok) {
     const message =

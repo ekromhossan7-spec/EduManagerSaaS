@@ -53,13 +53,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           needsSuperAdminSetup: false,
         }));
         if (!active) return;
-        setNeedsSuperAdminSetup(bootstrap.needsSuperAdminSetup);
+        setNeedsSuperAdminSetup(Boolean(bootstrap?.needsSuperAdminSetup));
 
         try {
           const me = await apiFetch<{ user: AuthUser; token?: string }>('/api/auth/me');
           if (!active) return;
-          if (me.token) setAuthToken(me.token);
-          setUser(me.user);
+          if (me && me.user) {
+            if (me.token) setAuthToken(me.token);
+            setUser(me.user);
+          } else {
+            setAuthToken(null);
+            setUser(null);
+          }
         } catch {
           if (!active) return;
           setAuthToken(null);
