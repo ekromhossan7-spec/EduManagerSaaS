@@ -22,7 +22,11 @@ export class ApiError extends Error {
   }
 }
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const rawApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '').trim();
+const API_BASE_URL =
+  rawApiBaseUrl === '/'
+    ? ''
+    : rawApiBaseUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 export async function apiFetch<T>(
   path: string,
