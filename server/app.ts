@@ -33,9 +33,11 @@ export function createApiApp(options: { ensureDbOnRequest?: boolean } = {}): Exp
       } catch (err) {
         console.error('Database initialization failed:', err);
         const detail = err instanceof Error ? err.message : '';
-        const msg =
-          detail.includes('TURSO_DATABASE_URL')
-            ? detail
+        const isHttp400OrAuth = /HTTP status (400|401|403)/i.test(detail);
+        const msg = detail.includes('TURSO_DATABASE_URL')
+          ? detail
+          : isHttp400OrAuth
+            ? `Turso rejected the connection (${detail.slice(0, 100)}). Verify TURSO_DATABASE_URL is your database's libsql://<db>-<org>.turso.io URL (not app.turso.tech) and TURSO_AUTH_TOKEN is a valid Database Auth Token (not a Platform API token or Bearer-prefixed value).`
             : detail
               ? `Database connection failed (${detail.slice(0, 140)}). Check TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel Environment Variables.`
               : 'Database service unavailable. Verify TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.';

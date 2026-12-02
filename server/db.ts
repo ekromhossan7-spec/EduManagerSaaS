@@ -2,8 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
 
-const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim().replace(/^["']|["']$/g, '');
-const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim().replace(/^["']|["']$/g, '');
+const tursoUrl = (process.env.TURSO_DATABASE_URL || '')
+  .trim()
+  .replace(/^TURSO_DATABASE_URL\s*=\s*/i, '')
+  .replace(/^["']|["']$/g, '')
+  .trim();
+const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '')
+  .trim()
+  .replace(/^TURSO_AUTH_TOKEN\s*=\s*/i, '')
+  .replace(/^["']|["']$/g, '')
+  .replace(/^Bearer\s+/i, '')
+  .replace(/\s+/g, '');
 const isVercelRuntime = Boolean(process.env.VERCEL);
 
 export const isRemoteTurso = Boolean(tursoUrl) && !tursoUrl.startsWith('file:');
@@ -101,10 +110,15 @@ export const DEFAULT_FIELD_PERMISSIONS = {
   accountantViewStudentAddress: false,
 };
 
-async function ensureColumn(table: string, column: string, definition: string): Promise<void> {
+async function ensureColumns(table: string, columns: Array<[string, string]>): Promise<void> {
   const cols = await queryAll<{ name: string }>(`PRAGMA table_info(${table})`);
-  if (!cols.some((c) => c.name === column)) {
-    await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  if (cols.length === 0) return;
+  const existing = new Set(cols.map((c) => c.name));
+  for (const [column, definition] of columns) {
+    if (!existing.has(column)) {
+      await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      existing.add(column);
+    }
   }
 }
 
@@ -200,7 +214,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v6_2026_12_01';
+const SCHEMA_VERSION = 'v7_2026_12_01';
 
 let initPromise: Promise<void> | null = null;
 
@@ -255,9 +269,6 @@ export async function initializeDatabase(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_organizations_code ON organizations(code);
-      CREATE INDEX IF NOT EXISTS idx_organizations_status ON organizations(status);
-
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
@@ -274,9 +285,6 @@ export async function initializeDatabase(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
-      CREATE INDEX IF NOT EXISTS idx_users_org_id ON users(organization_id);
-
       CREATE TABLE IF NOT EXISTS roles (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
@@ -291,9 +299,6 @@ export async function initializeDatabase(): Promise<void> {
         assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (user_id, role_id)
       );
-
-      CREATE INDEX IF NOT EXISTS idx_user_roles_user_id ON user_roles(user_id);
-      CREATE INDEX IF NOT EXISTS idx_user_roles_role_id ON user_roles(role_id);
 
       CREATE TABLE IF NOT EXISTS subscription_plans (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -321,9 +326,6 @@ export async function initializeDatabase(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_subscriptions_org_id ON subscriptions(organization_id);
-      CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
-
       CREATE TABLE IF NOT EXISTS institution_settings (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL UNIQUE REFERENCES organizations(id) ON DELETE CASCADE,
@@ -349,8 +351,6 @@ export async function initializeDatabase(): Promise<void> {
         UNIQUE (organization_id, name)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_sessions_org ON academic_sessions(organization_id);
-
       CREATE TABLE IF NOT EXISTS classes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -365,9 +365,6 @@ export async function initializeDatabase(): Promise<void> {
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (organization_id, code)
       );
-
-      CREATE INDEX IF NOT EXISTS idx_classes_org_id ON classes(organization_id);
-      CREATE INDEX IF NOT EXISTS idx_classes_teacher_id ON classes(teacher_id);
 
       CREATE TABLE IF NOT EXISTS sections (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -404,8 +401,6 @@ export async function initializeDatabase(): Promise<void> {
         UNIQUE (organization_id, session_id, class_id, subject_id)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_class_subjects_teacher ON class_subjects(teacher_id);
-
       CREATE TABLE IF NOT EXISTS teacher_profiles (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
@@ -418,8 +413,6 @@ export async function initializeDatabase(): Promise<void> {
         address TEXT NOT NULL DEFAULT '',
         hire_date TEXT NOT NULL DEFAULT (date('now'))
       );
-
-      CREATE INDEX IF NOT EXISTS idx_teacher_profiles_org_id ON teacher_profiles(organization_id);
 
       CREATE TABLE IF NOT EXISTS student_profiles (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -449,10 +442,6 @@ export async function initializeDatabase(): Promise<void> {
         enrollment_date TEXT NOT NULL DEFAULT (date('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_student_profiles_org_id ON student_profiles(organization_id);
-      CREATE INDEX IF NOT EXISTS idx_student_profiles_class_id ON student_profiles(class_id);
-      CREATE INDEX IF NOT EXISTS idx_student_profiles_code ON student_profiles(student_code);
-
       CREATE TABLE IF NOT EXISTS student_enrollments (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -465,8 +454,6 @@ export async function initializeDatabase(): Promise<void> {
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (organization_id, student_user_id, session_id)
       );
-
-      CREATE INDEX IF NOT EXISTS idx_enrollments_org_session ON student_enrollments(organization_id, session_id);
 
       CREATE TABLE IF NOT EXISTS guardian_links (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -495,8 +482,6 @@ export async function initializeDatabase(): Promise<void> {
         approval_status TEXT NOT NULL DEFAULT 'draft' CHECK (approval_status IN ('draft', 'submitted', 'reviewed', 'approved', 'published')),
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
-
-      CREATE INDEX IF NOT EXISTS idx_exams_org_session ON examinations(organization_id, session_id);
 
       CREATE TABLE IF NOT EXISTS examination_subjects (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -651,8 +636,6 @@ export async function initializeDatabase(): Promise<void> {
         UNIQUE (organization_id, student_user_id, fee_purpose_id, billing_period)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_dues_org_student ON student_fee_dues(organization_id, student_user_id);
-
       CREATE TABLE IF NOT EXISTS payment_transactions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -668,8 +651,6 @@ export async function initializeDatabase(): Promise<void> {
         notes TEXT DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
-
-      CREATE INDEX IF NOT EXISTS idx_txns_org_student ON payment_transactions(organization_id, student_user_id);
 
       CREATE TABLE IF NOT EXISTS payment_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -711,8 +692,6 @@ export async function initializeDatabase(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_bank_accounts_org ON bank_accounts(organization_id);
-
       CREATE TABLE IF NOT EXISTS notices (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -737,8 +716,6 @@ export async function initializeDatabase(): Promise<void> {
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_activity_org ON activity_logs(organization_id);
-
       CREATE TABLE IF NOT EXISTS audit_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
@@ -759,9 +736,6 @@ export async function initializeDatabase(): Promise<void> {
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_audit_org_entity ON audit_logs(organization_id, entity_id);
-      CREATE INDEX IF NOT EXISTS idx_audit_org_actor ON audit_logs(organization_id, actor_user_id);
-
       CREATE TABLE IF NOT EXISTS role_permissions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -779,9 +753,6 @@ export async function initializeDatabase(): Promise<void> {
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
-      CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-
       CREATE TABLE IF NOT EXISTS ui_customizations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         scope TEXT NOT NULL CHECK (scope IN ('global', 'institute')),
@@ -793,8 +764,6 @@ export async function initializeDatabase(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_ui_custom_scope_org ON ui_customizations(scope, organization_id);
-
       CREATE TABLE IF NOT EXISTS ui_customization_permissions (
         user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -802,8 +771,6 @@ export async function initializeDatabase(): Promise<void> {
         granted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
-
-      CREATE INDEX IF NOT EXISTS idx_ui_perm_org ON ui_customization_permissions(organization_id);
 
       CREATE TABLE IF NOT EXISTS financial_heads (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -816,8 +783,6 @@ export async function initializeDatabase(): Promise<void> {
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (organization_id, type, code)
       );
-
-      CREATE INDEX IF NOT EXISTS idx_financial_heads_org_type ON financial_heads(organization_id, type);
 
       CREATE TABLE IF NOT EXISTS financial_entries (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -839,8 +804,6 @@ export async function initializeDatabase(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE INDEX IF NOT EXISTS idx_financial_entries_org_date ON financial_entries(organization_id, entry_type, entry_date);
-
       CREATE TABLE IF NOT EXISTS ledger_entries (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -861,8 +824,6 @@ export async function initializeDatabase(): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (organization_id, source_type, source_id)
       );
-
-      CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(organization_id, entry_date);
 
       CREATE TABLE IF NOT EXISTS platform_announcements (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -887,8 +848,6 @@ export async function initializeDatabase(): Promise<void> {
         UNIQUE (announcement_id, organization_id)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_platform_ann_targets_org ON platform_announcement_targets(organization_id);
-
       CREATE TABLE IF NOT EXISTS login_page_configs (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         config_json TEXT NOT NULL,
@@ -897,76 +856,163 @@ export async function initializeDatabase(): Promise<void> {
       );
     `);
 
-    // Safe additive column migrations for pre-existing Phase 1 tables in Turso
+    // Safe additive column migrations for pre-existing Phase 1 / legacy tables in Turso
     await migrateRolesConstraintIfNeeded();
     await migrateFlexiblePaymentsIfNeeded();
 
-    await ensureColumn('institution_settings', 'payment_mode', "TEXT NOT NULL DEFAULT 'flexible'");
-    await ensureColumn('institution_settings', 'allow_online_payments', 'INTEGER NOT NULL DEFAULT 1');
-    await ensureColumn('institution_settings', 'allow_bank_transfers', 'INTEGER NOT NULL DEFAULT 1');
-    await ensureColumn('institution_settings', 'finance_notes', "TEXT DEFAULT ''");
-
-    await ensureColumn('payment_gateway_configs', 'custom_provider_name', "TEXT DEFAULT ''");
-    await ensureColumn('payment_gateway_configs', 'account_number', "TEXT DEFAULT ''");
-    await ensureColumn('payment_gateway_configs', 'notes', "TEXT DEFAULT ''");
-    await ensureColumn('payment_transactions', 'bank_account_id', 'INTEGER DEFAULT NULL');
-
-    await ensureColumn('organizations', 'institution_type', "TEXT NOT NULL DEFAULT 'school'");
-    await ensureColumn('organizations', 'logo_url', "TEXT DEFAULT ''");
-    await ensureColumn('organizations', 'brand_color', "TEXT NOT NULL DEFAULT '#1d4ed8'");
-    await ensureColumn('organizations', 'website', "TEXT DEFAULT ''");
-    await ensureColumn('organizations', 'timezone', "TEXT NOT NULL DEFAULT 'Asia/Dhaka'");
-    await ensureColumn('organizations', 'currency', "TEXT NOT NULL DEFAULT 'BDT'");
-    await ensureColumn('organizations', 'date_format', "TEXT NOT NULL DEFAULT 'YYYY-MM-DD'");
-    await ensureColumn('organizations', 'approval_status', "TEXT NOT NULL DEFAULT 'approved'");
-
-    await ensureColumn('subscription_plans', 'yearly_price', 'REAL NOT NULL DEFAULT 0');
-    await ensureColumn('subscription_plans', 'max_students', 'INTEGER NOT NULL DEFAULT 300');
-    await ensureColumn('subscription_plans', 'max_teachers', 'INTEGER NOT NULL DEFAULT 40');
-
-    await ensureColumn('classes', 'class_order', 'INTEGER NOT NULL DEFAULT 1');
-    await ensureColumn('classes', 'capacity', 'INTEGER NOT NULL DEFAULT 60');
-    await ensureColumn('classes', 'status', "TEXT NOT NULL DEFAULT 'active'");
-
-    await ensureColumn('subjects', 'subject_type', "TEXT NOT NULL DEFAULT 'compulsory'");
-    await ensureColumn('subjects', 'class_id', 'INTEGER REFERENCES classes(id) ON DELETE SET NULL');
-    await ensureColumn('subjects', 'status', "TEXT NOT NULL DEFAULT 'active'");
-
-    await ensureColumn('class_subjects', 'section_id', 'INTEGER REFERENCES sections(id) ON DELETE SET NULL');
-
-    await ensureColumn('teacher_profiles', 'designation', "TEXT NOT NULL DEFAULT 'Assistant Teacher'");
-    await ensureColumn('teacher_profiles', 'mobile', "TEXT NOT NULL DEFAULT ''");
-    await ensureColumn('teacher_profiles', 'address', "TEXT NOT NULL DEFAULT ''");
-
-    await ensureColumn('student_profiles', 'section_id', 'INTEGER REFERENCES sections(id) ON DELETE SET NULL');
-    await ensureColumn('student_profiles', 'session_id', 'INTEGER REFERENCES academic_sessions(id) ON DELETE SET NULL');
-    await ensureColumn('student_profiles', 'admission_number', "TEXT NOT NULL DEFAULT ''");
-    await ensureColumn('student_profiles', 'roll_number', "TEXT NOT NULL DEFAULT ''");
-    await ensureColumn('student_profiles', 'admission_date', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'admission_status', "TEXT NOT NULL DEFAULT 'approved'");
-    await ensureColumn('student_profiles', 'photo_url', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'documents_json', "TEXT DEFAULT '[]'");
-    await ensureColumn('student_profiles', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
-    await ensureColumn('student_profiles', 'date_of_birth', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'gender', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'blood_group', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'birth_reg_no', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'father_name', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'father_mobile', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'mother_name', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'mother_mobile', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'guardian_email', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'guardian_relation', "TEXT DEFAULT 'Father'");
-    await ensureColumn('student_profiles', 'present_address', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'permanent_address', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'emergency_contact', "TEXT DEFAULT ''");
-    await ensureColumn('student_profiles', 'previous_institution', "TEXT DEFAULT ''");
-
-    await ensureColumn('institution_settings', 'student_config_json', "TEXT DEFAULT '{}'");
-
-    await ensureColumn('users', 'last_login_at', 'TEXT DEFAULT NULL');
-    await ensureColumn('users', 'mobile', "TEXT NOT NULL DEFAULT ''");
-    await ensureColumn('audit_logs', 'ip_address', "TEXT DEFAULT ''");
+    await Promise.all([
+      ensureColumns('institution_settings', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['payment_mode', "TEXT NOT NULL DEFAULT 'flexible'"],
+        ['allow_online_payments', 'INTEGER NOT NULL DEFAULT 1'],
+        ['allow_bank_transfers', 'INTEGER NOT NULL DEFAULT 1'],
+        ['finance_notes', "TEXT DEFAULT ''"],
+        ['student_config_json', "TEXT DEFAULT '{}'"],
+      ]),
+      ensureColumns('payment_gateway_configs', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['custom_provider_name', "TEXT DEFAULT ''"],
+        ['account_number', "TEXT DEFAULT ''"],
+        ['notes', "TEXT DEFAULT ''"],
+      ]),
+      ensureColumns('payment_transactions', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['student_user_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE CASCADE'],
+        ['bank_account_id', 'INTEGER DEFAULT NULL'],
+      ]),
+      ensureColumns('organizations', [
+        ['institution_type', "TEXT NOT NULL DEFAULT 'school'"],
+        ['logo_url', "TEXT DEFAULT ''"],
+        ['brand_color', "TEXT NOT NULL DEFAULT '#1d4ed8'"],
+        ['website', "TEXT DEFAULT ''"],
+        ['timezone', "TEXT NOT NULL DEFAULT 'Asia/Dhaka'"],
+        ['currency', "TEXT NOT NULL DEFAULT 'BDT'"],
+        ['date_format', "TEXT NOT NULL DEFAULT 'YYYY-MM-DD'"],
+        ['approval_status', "TEXT NOT NULL DEFAULT 'approved'"],
+      ]),
+      ensureColumns('subscription_plans', [
+        ['yearly_price', 'REAL NOT NULL DEFAULT 0'],
+        ['max_students', 'INTEGER NOT NULL DEFAULT 300'],
+        ['max_teachers', 'INTEGER NOT NULL DEFAULT 40'],
+      ]),
+      ensureColumns('subscriptions', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['status', "TEXT NOT NULL DEFAULT 'trial'"],
+      ]),
+      ensureColumns('academic_sessions', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+      ]),
+      ensureColumns('classes', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['teacher_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL'],
+        ['class_order', 'INTEGER NOT NULL DEFAULT 1'],
+        ['capacity', 'INTEGER NOT NULL DEFAULT 60'],
+        ['status', "TEXT NOT NULL DEFAULT 'active'"],
+      ]),
+      ensureColumns('subjects', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['subject_type', "TEXT NOT NULL DEFAULT 'compulsory'"],
+        ['class_id', 'INTEGER REFERENCES classes(id) ON DELETE SET NULL'],
+        ['status', "TEXT NOT NULL DEFAULT 'active'"],
+      ]),
+      ensureColumns('class_subjects', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['teacher_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL'],
+        ['section_id', 'INTEGER REFERENCES sections(id) ON DELETE SET NULL'],
+      ]),
+      ensureColumns('teacher_profiles', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['designation', "TEXT NOT NULL DEFAULT 'Assistant Teacher'"],
+        ['mobile', "TEXT NOT NULL DEFAULT ''"],
+        ['address', "TEXT NOT NULL DEFAULT ''"],
+      ]),
+      ensureColumns('student_profiles', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['class_id', 'INTEGER REFERENCES classes(id) ON DELETE SET NULL'],
+        ['section_id', 'INTEGER REFERENCES sections(id) ON DELETE SET NULL'],
+        ['session_id', 'INTEGER REFERENCES academic_sessions(id) ON DELETE SET NULL'],
+        ['student_code', "TEXT NOT NULL DEFAULT ''"],
+        ['admission_number', "TEXT NOT NULL DEFAULT ''"],
+        ['roll_number', "TEXT NOT NULL DEFAULT ''"],
+        ['admission_date', "TEXT DEFAULT ''"],
+        ['admission_status', "TEXT NOT NULL DEFAULT 'approved'"],
+        ['photo_url', "TEXT DEFAULT ''"],
+        ['documents_json', "TEXT DEFAULT '[]'"],
+        ['is_archived', 'INTEGER NOT NULL DEFAULT 0'],
+        ['date_of_birth', "TEXT DEFAULT ''"],
+        ['gender', "TEXT DEFAULT ''"],
+        ['blood_group', "TEXT DEFAULT ''"],
+        ['birth_reg_no', "TEXT DEFAULT ''"],
+        ['father_name', "TEXT DEFAULT ''"],
+        ['father_mobile', "TEXT DEFAULT ''"],
+        ['mother_name', "TEXT DEFAULT ''"],
+        ['mother_mobile', "TEXT DEFAULT ''"],
+        ['guardian_email', "TEXT DEFAULT ''"],
+        ['guardian_relation', "TEXT DEFAULT 'Father'"],
+        ['present_address', "TEXT DEFAULT ''"],
+        ['permanent_address', "TEXT DEFAULT ''"],
+        ['emergency_contact', "TEXT DEFAULT ''"],
+        ['previous_institution', "TEXT DEFAULT ''"],
+      ]),
+      ensureColumns('student_enrollments', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['session_id', 'INTEGER DEFAULT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE'],
+      ]),
+      ensureColumns('examinations', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['session_id', 'INTEGER DEFAULT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE'],
+      ]),
+      ensureColumns('student_fee_dues', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['student_user_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE CASCADE'],
+      ]),
+      ensureColumns('bank_accounts', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+      ]),
+      ensureColumns('users', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['last_login_at', 'TEXT DEFAULT NULL'],
+        ['mobile', "TEXT NOT NULL DEFAULT ''"],
+      ]),
+      ensureColumns('activity_logs', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['actor_user_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL'],
+        ['actor_name', "TEXT NOT NULL DEFAULT ''"],
+        ['actor_role', "TEXT NOT NULL DEFAULT ''"],
+        ['action', "TEXT NOT NULL DEFAULT ''"],
+        ['module', "TEXT NOT NULL DEFAULT ''"],
+        ['details', "TEXT DEFAULT ''"],
+      ]),
+      ensureColumns('audit_logs', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['actor_user_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL'],
+        ['entity_id', "TEXT NOT NULL DEFAULT ''"],
+        ['ip_address', "TEXT DEFAULT ''"],
+      ]),
+      ensureColumns('ui_customizations', [
+        ['scope', "TEXT NOT NULL DEFAULT 'global'"],
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+      ]),
+      ensureColumns('ui_customization_permissions', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+      ]),
+      ensureColumns('financial_heads', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['type', "TEXT NOT NULL DEFAULT 'income'"],
+      ]),
+      ensureColumns('financial_entries', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['entry_type', "TEXT NOT NULL DEFAULT 'income'"],
+        ['entry_date', "TEXT NOT NULL DEFAULT ''"],
+      ]),
+      ensureColumns('ledger_entries', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+        ['entry_date', "TEXT NOT NULL DEFAULT ''"],
+      ]),
+      ensureColumns('platform_announcement_targets', [
+        ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
+      ]),
+    ]);
 
     // Migrate audit_logs.organization_id to nullable for platform-level audit entries if still NOT NULL
     const auditTbl = await queryOne<{ sql: string }>(
@@ -1005,11 +1051,44 @@ export async function initializeDatabase(): Promise<void> {
         FROM audit_logs;
         DROP TABLE audit_logs;
         ALTER TABLE audit_logs_v6 RENAME TO audit_logs;
-        CREATE INDEX IF NOT EXISTS idx_audit_org_entity ON audit_logs(organization_id, entity_id);
-        CREATE INDEX IF NOT EXISTS idx_audit_org_actor ON audit_logs(organization_id, actor_user_id);
       `);
       await db.execute('PRAGMA foreign_keys = ON');
     }
+
+    await db.executeMultiple(`
+      CREATE INDEX IF NOT EXISTS idx_organizations_code ON organizations(code);
+      CREATE INDEX IF NOT EXISTS idx_organizations_status ON organizations(status);
+      CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+      CREATE INDEX IF NOT EXISTS idx_users_org_id ON users(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_user_roles_user_id ON user_roles(user_id);
+      CREATE INDEX IF NOT EXISTS idx_user_roles_role_id ON user_roles(role_id);
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_org_id ON subscriptions(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
+      CREATE INDEX IF NOT EXISTS idx_sessions_org ON academic_sessions(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_classes_org_id ON classes(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_classes_teacher_id ON classes(teacher_id);
+      CREATE INDEX IF NOT EXISTS idx_class_subjects_teacher ON class_subjects(teacher_id);
+      CREATE INDEX IF NOT EXISTS idx_teacher_profiles_org_id ON teacher_profiles(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_student_profiles_org_id ON student_profiles(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_student_profiles_class_id ON student_profiles(class_id);
+      CREATE INDEX IF NOT EXISTS idx_student_profiles_code ON student_profiles(student_code);
+      CREATE INDEX IF NOT EXISTS idx_enrollments_org_session ON student_enrollments(organization_id, session_id);
+      CREATE INDEX IF NOT EXISTS idx_exams_org_session ON examinations(organization_id, session_id);
+      CREATE INDEX IF NOT EXISTS idx_dues_org_student ON student_fee_dues(organization_id, student_user_id);
+      CREATE INDEX IF NOT EXISTS idx_txns_org_student ON payment_transactions(organization_id, student_user_id);
+      CREATE INDEX IF NOT EXISTS idx_bank_accounts_org ON bank_accounts(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_activity_org ON activity_logs(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_audit_org_entity ON audit_logs(organization_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_audit_org_actor ON audit_logs(organization_id, actor_user_id);
+      CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
+      CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_ui_custom_scope_org ON ui_customizations(scope, organization_id);
+      CREATE INDEX IF NOT EXISTS idx_ui_perm_org ON ui_customization_permissions(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_financial_heads_org_type ON financial_heads(organization_id, type);
+      CREATE INDEX IF NOT EXISTS idx_financial_entries_org_date ON financial_entries(organization_id, entry_type, entry_date);
+      CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(organization_id, entry_date);
+      CREATE INDEX IF NOT EXISTS idx_platform_ann_targets_org ON platform_announcement_targets(organization_id);
+    `);
 
     await seedReferenceData();
     await backfillLegacyPaymentsAndHeads();
