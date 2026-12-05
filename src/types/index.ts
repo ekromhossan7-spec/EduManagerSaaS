@@ -196,6 +196,8 @@ export interface PlatformUserRecord {
   photo_url?: string;
   documents_json?: string;
   is_archived?: number;
+  portal_password?: string;
+  password_changed_by_student?: number;
 }
 
 export interface StudentDocumentItem {

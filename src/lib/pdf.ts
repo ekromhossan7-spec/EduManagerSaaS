@@ -798,6 +798,17 @@ export async function downloadStudentProfilePdf(data: StudentProfilePdfData): Pr
   renderKeyValueSection('1. Personal Information', [
     ['Student Name', student.full_name],
     ['Name (English)', student.full_name_en || student.full_name],
+    ['Login User ID', student.login_user_id],
+    [
+      'Portal Password',
+      student.portal_password
+        ? Number(student.password_changed_by_student) === 1
+          ? `${String(student.portal_password)} (Initial — changed by student)`
+          : String(student.portal_password)
+        : Number(student.password_changed_by_student) === 1
+          ? 'Changed by student'
+          : undefined,
+    ],
     ['Date of Birth', student.date_of_birth],
     ['Gender', student.gender],
     ['Blood Group', student.blood_group],

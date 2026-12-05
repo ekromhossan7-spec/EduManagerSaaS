@@ -3373,6 +3373,21 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         institutionName={user?.organizationName || 'Educational Institution'}
         institutionLogoUrl={logoUrl}
         canViewAudit={canManageAcademic}
+        canManagePassword={canManageAcademic}
+        onStudentPasswordUpdated={(newPassword) => {
+          setStudent360((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  student: {
+                    ...prev.student,
+                    portal_password: newPassword,
+                    password_changed_by_student: 0,
+                  },
+                }
+              : null
+          );
+        }}
       />
 
       {/* Reset Account Password Modal */}

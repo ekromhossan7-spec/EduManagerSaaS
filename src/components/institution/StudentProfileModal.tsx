@@ -3,19 +3,27 @@ import {
   Award,
   BookOpen,
   Calendar,
+  Check,
+  Copy,
   CreditCard,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   History,
+  KeyRound,
   MapPin,
   Pencil,
   Printer,
+  RefreshCw,
   ShieldCheck,
   User,
   Users,
   X,
 } from 'lucide-react';
 import { StatusText } from '../ui/StatusText.tsx';
+import { useAuth } from '../../context/AuthContext.tsx';
+import { ApiError, apiFetch } from '../../lib/api.ts';
 import { downloadStudentProfilePdf } from '../../lib/pdf.ts';
 import type { PlatformUserRecord, StudentDocumentItem } from '../../types/index.ts';
 
@@ -51,7 +59,34 @@ interface StudentProfileModalProps {
   institutionAddress?: string;
   institutionPhone?: string;
   canViewAudit?: boolean;
+  canManagePassword?: boolean;
+  onStudentPasswordUpdated?: (newPassword: string) => void;
   onEditStudent?: (student: PlatformUserRecord) => void;
+}
+
+function generateReadableStudentPassword(length = 10): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = `${upper}${lower}${digits}`;
+  const randomByte = (max: number) => {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return arr[0] % max;
+  };
+  const chars = [
+    upper[randomByte(upper.length)],
+    lower[randomByte(lower.length)],
+    digits[randomByte(digits.length)],
+  ];
+  while (chars.length < Math.max(8, length)) {
+    chars.push(all[randomByte(all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomByte(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
 }
 
 type ProfileTab = 'full' | 'academic' | 'family' | 'fees' | 'audit';
@@ -101,17 +136,29 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
   institutionAddress,
   institutionPhone,
   canViewAudit = false,
+  canManagePassword = false,
+  onStudentPasswordUpdated,
   onEditStudent,
 }) => {
+  const { addToast } = useAuth();
   const [activeTab, setActiveTab] = useState<ProfileTab>('full');
   const [downloading, setDownloading] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
   const [photoFailed, setPhotoFailed] = useState(false);
+  const [showPortalPassword, setShowPortalPassword] = useState(true);
+  const [editingPassword, setEditingPassword] = useState(false);
+  const [passwordDraft, setPasswordDraft] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'loginId' | 'password' | null>(null);
 
   useEffect(() => {
     setActiveTab('full');
     setLogoFailed(false);
     setPhotoFailed(false);
+    setShowPortalPassword(true);
+    setEditingPassword(false);
+    setPasswordDraft('');
+    setCopiedKey(null);
   }, [profile]);
 
   const student = (profile?.student || {}) as Record<string, unknown>;
@@ -425,7 +472,6 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                 <DetailField label="Nationality" value={student.nationality} />
                 <DetailField label="Birth Registration Number" value={student.birth_reg_no} mono />
                 <DetailField label="Student Mobile" value={student.mobile || student.guardian_phone} mono />
-                <DetailField label="Login User ID" value={student.login_user_id} mono />
                 <DetailField label="Email Address (Optional)" value={student.email} />
                 <DetailField label="Previous Institution" value={student.previous_institution} />
                 <DetailField
@@ -433,6 +479,204 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                   value={typeof student.created_at === 'string' ? student.created_at.slice(0, 10) : student.created_at}
                   mono
                 />
+                <div className="sm:col-span-3 pt-3 mt-1 border-t border-slate-200">
+                  <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                        <KeyRound className="w-3.5 h-3.5 text-blue-700" />
+                        <span>Student Portal Login Credentials</span>
+                      </span>
+                      {canManagePassword && !editingPassword && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasswordDraft(
+                              typeof student.portal_password === 'string' ? student.portal_password : ''
+                            );
+                            setEditingPassword(true);
+                          }}
+                          className="no-print inline-flex items-center gap-1 px-2.5 py-1 rounded border border-blue-200 bg-white hover:bg-blue-50 text-blue-700 text-[11px] font-medium cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Set / Edit Password</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">Login User ID (Permanent)</p>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="text-xs font-mono font-bold text-blue-800 tabular-nums">
+                            {formatField(student.login_user_id)}
+                          </span>
+                          {Boolean(student.login_user_id) && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(String(student.login_user_id));
+                                  setCopiedKey('loginId');
+                                  setTimeout(() => setCopiedKey(null), 1500);
+                                } catch {
+                                  addToast('error', 'Clipboard unavailable');
+                                }
+                              }}
+                              className="no-print p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                              title="Copy Login User ID"
+                              aria-label="Copy Login User ID"
+                            >
+                              {copiedKey === 'loginId' ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">
+                          {Number(student.password_changed_by_student) === 1
+                            ? 'Initial / Recorded Password'
+                            : 'Portal Password'}
+                        </p>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          {student.portal_password ? (
+                            <>
+                              <span className="no-print text-xs font-mono font-bold text-slate-900 tabular-nums">
+                                {showPortalPassword ? String(student.portal_password) : '••••••••••'}
+                              </span>
+                              <span className="hidden print:inline text-xs font-mono font-bold text-slate-900 tabular-nums">
+                                {String(student.portal_password)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setShowPortalPassword((prev) => !prev)}
+                                className="no-print p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                                title={showPortalPassword ? 'Hide password' : 'Show password'}
+                                aria-label={showPortalPassword ? 'Hide password' : 'Show password'}
+                              >
+                                {showPortalPassword ? (
+                                  <EyeOff className="w-3 h-3" />
+                                ) : (
+                                  <Eye className="w-3 h-3" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(String(student.portal_password));
+                                    setCopiedKey('password');
+                                    setTimeout(() => setCopiedKey(null), 1500);
+                                  } catch {
+                                    addToast('error', 'Clipboard unavailable');
+                                  }
+                                }}
+                                className="no-print p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                                title="Copy password"
+                                aria-label="Copy password"
+                              >
+                                {copiedKey === 'password' ? (
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-500">
+                              {Number(student.password_changed_by_student) === 1
+                                ? 'Changed by student (use Set / Edit Password to reset)'
+                                : canManagePassword
+                                  ? 'Not recorded (use Set / Edit Password to assign)'
+                                  : 'Restricted'}
+                            </span>
+                          )}
+                        </div>
+                        {Number(student.password_changed_by_student) === 1 && (
+                          <p className="text-[11px] text-amber-700 mt-1">
+                            Student changed their password after initial login. Set a new password here if forgotten.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {canManagePassword && editingPassword && (
+                      <div className="no-print pt-2.5 border-t border-slate-200 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="text-[11px] font-semibold text-slate-700">
+                            New Student Login Password (Min 8 characters)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setPasswordDraft(generateReadableStudentPassword(10))}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-900 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Auto Generate</span>
+                          </button>
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={passwordDraft}
+                            onChange={(e) => setPasswordDraft(e.target.value)}
+                            placeholder="Enter new 8+ character password"
+                            minLength={8}
+                            className="flex-1 px-3 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900"
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={savingPassword}
+                              onClick={async () => {
+                                const trimmed = passwordDraft.trim();
+                                if (trimmed.length < 8) {
+                                  addToast('error', 'Password Too Short', 'Password must be at least 8 characters.');
+                                  return;
+                                }
+                                const targetUserId = Number(student.user_id || student.id);
+                                if (!targetUserId) return;
+                                setSavingPassword(true);
+                                try {
+                                  await apiFetch(`/api/org/users/${targetUserId}/reset-password`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ newPassword: trimmed }),
+                                  });
+                                  addToast('success', 'Student Password Updated', 'The student can now sign in with this password.');
+                                  setEditingPassword(false);
+                                  setShowPortalPassword(true);
+                                  onStudentPasswordUpdated?.(trimmed);
+                                } catch (err: unknown) {
+                                  addToast('error', 'Password Update Failed', err instanceof ApiError ? err.message : undefined);
+                                } finally {
+                                  setSavingPassword(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+                            >
+                              {savingPassword ? 'Saving...' : 'Save Password'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingPassword}
+                              onClick={() => {
+                                setEditingPassword(false);
+                                setPasswordDraft('');
+                              }}
+                              className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </section>
 

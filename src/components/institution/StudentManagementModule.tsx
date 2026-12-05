@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   FileText,
   Filter,
   GraduationCap,
@@ -17,6 +18,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -96,6 +98,7 @@ interface StudentFormState {
 }
 
 interface StudentCredentialsPreview {
+  userId?: number;
   loginUserId: string;
   temporaryPassword: string;
   studentCode: string;
@@ -103,6 +106,31 @@ interface StudentCredentialsPreview {
   fullName: string;
   organizationName: string;
   className: string;
+}
+
+function createClientReadablePassword(length = 10): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = `${upper}${lower}${digits}`;
+  const randomByte = (max: number) => {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return arr[0] % max;
+  };
+  const chars = [
+    upper[randomByte(upper.length)],
+    lower[randomByte(lower.length)],
+    digits[randomByte(digits.length)],
+  ];
+  while (chars.length < Math.max(8, length)) {
+    chars.push(all[randomByte(all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomByte(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
 }
 
 const DEFAULT_STATS: StudentDashboardStats = {
@@ -271,6 +299,8 @@ export function StudentManagementModule() {
   const [editingStudent, setEditingStudent] = useState<PlatformUserRecord | null>(null);
   const [generatingCodes, setGeneratingCodes] = useState(false);
   const [loginUserIdPreview, setLoginUserIdPreview] = useState('');
+  const [showPasswordInput, setShowPasswordInput] = useState(false);
+  const [passwordEdited, setPasswordEdited] = useState(false);
   const [generatedCredentials, setGeneratedCredentials] = useState<StudentCredentialsPreview | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
 
@@ -557,15 +587,22 @@ export function StudentManagementModule() {
   const handleGenerateNextCodes = async () => {
     setGeneratingCodes(true);
     try {
-      const res = await apiFetch<{ studentCode: string; admissionNumber: string; loginUserId?: string }>(
-        '/api/org/students/next-codes'
-      );
+      const res = await apiFetch<{
+        studentCode: string;
+        admissionNumber: string;
+        loginUserId?: string;
+        temporaryPassword?: string;
+      }>('/api/org/students/next-codes');
       setStudentForm((prev) => ({
         ...prev,
         studentCode: String(res.studentCode || '').replace(/\D+/g, ''),
         admissionNumber: res.admissionNumber,
+        password: !editingStudent ? (res.temporaryPassword || prev.password || createClientReadablePassword(10)) : prev.password,
       }));
       if (res.loginUserId) setLoginUserIdPreview(res.loginUserId);
+      if (!editingStudent && res.temporaryPassword) {
+        setPasswordEdited(true);
+      }
     } catch (err: unknown) {
       addToast('error', 'Failed to generate codes', err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -577,28 +614,35 @@ export function StudentManagementModule() {
     setEditingStudent(null);
     setFormDropdownError(null);
     setLoginUserIdPreview('');
+    setPasswordEdited(false);
+    setShowPasswordInput(true);
     const activeSession = sessions.find((s) => s.status === 'active') || sessions[0];
     const defaultSessionId = activeSession ? String(activeSession.id) : '';
     const baseForm = createEmptyStudentForm(studentConfig.defaultAdmissionStatus || 'approved', defaultSessionId);
     if (genderOptions.length > 0) baseForm.gender = genderOptions[0];
     if (studentStatusOptions.length > 0) baseForm.academicStatus = studentStatusOptions[0].value;
+    baseForm.password = createClientReadablePassword(10);
     setStudentForm(baseForm);
     setDocNameInput('');
     setStudentModalOpen(true);
 
     try {
       setGeneratingCodes(true);
-      const codes = await apiFetch<{ studentCode: string; admissionNumber: string; loginUserId?: string }>(
-        '/api/org/students/next-codes'
-      );
+      const codes = await apiFetch<{
+        studentCode: string;
+        admissionNumber: string;
+        loginUserId?: string;
+        temporaryPassword?: string;
+      }>('/api/org/students/next-codes');
       setStudentForm((prev) => ({
         ...prev,
         studentCode: String(codes.studentCode || '').replace(/\D+/g, ''),
         admissionNumber: codes.admissionNumber,
+        password: codes.temporaryPassword || prev.password || createClientReadablePassword(10),
       }));
       setLoginUserIdPreview(codes.loginUserId || '');
     } catch {
-      // Fallback handled on server if left blank
+      // Fallback handled cleanly
     } finally {
       setGeneratingCodes(false);
     }
@@ -608,12 +652,14 @@ export function StudentManagementModule() {
     setEditingStudent(st);
     setFormDropdownError(null);
     setLoginUserIdPreview(st.login_user_id || '');
+    setPasswordEdited(false);
+    setShowPasswordInput(false);
     const activeSession = sessions.find((s) => s.status === 'active') || sessions[0];
     setStudentForm({
       fullName: st.full_name || '',
       fullNameEn: st.full_name_en || '',
       email: st.email || '',
-      password: '',
+      password: st.portal_password || '',
       mobile: st.mobile || '',
       classId: st.class_id ? String(st.class_id) : '',
       sectionId: st.section_id ? String(st.section_id) : '',
@@ -730,6 +776,12 @@ export function StudentManagementModule() {
       return;
     }
 
+    const cleanPassword = studentForm.password.trim();
+    if ((!editingStudent || passwordEdited) && cleanPassword && cleanPassword.length < 8) {
+      addToast('error', 'Password Too Short', 'Student login password must be at least 8 characters.');
+      return;
+    }
+
     setSaving(true);
     try {
       const payload = {
@@ -737,7 +789,7 @@ export function StudentManagementModule() {
         fullName: studentForm.fullName,
         fullNameEn: studentForm.fullNameEn,
         email: studentForm.email.trim(),
-        password: editingStudent ? undefined : '',
+        password: editingStudent ? (passwordEdited && cleanPassword ? cleanPassword : undefined) : cleanPassword,
         mobile: studentForm.mobile,
         classId: studentForm.classId ? Number(studentForm.classId) : null,
         sectionId: studentForm.sectionId ? Number(studentForm.sectionId) : null,
@@ -784,16 +836,19 @@ export function StudentManagementModule() {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
-        addToast('success', 'Student information updated');
+        addToast('success', passwordEdited && cleanPassword ? 'Student details & password updated' : 'Student information updated');
       } else {
-        const res = await apiFetch<{ generatedCredentials?: StudentCredentialsPreview }>('/api/org/users', {
+        const res = await apiFetch<{ user?: { id?: number }; generatedCredentials?: StudentCredentialsPreview }>('/api/org/users', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
         addToast('success', 'New student admitted successfully');
         if (res.generatedCredentials) {
           setCopiedCreds(false);
-          setGeneratedCredentials(res.generatedCredentials);
+          setGeneratedCredentials({
+            ...res.generatedCredentials,
+            userId: res.user?.id,
+          });
         }
       }
 
@@ -1539,7 +1594,7 @@ export function StudentManagementModule() {
               </div>
             </div>
 
-            <div className="grid sm:grid-cols-3 gap-3">
+            <div className="grid sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Student Name (English)</label>
                 <input
@@ -1548,22 +1603,6 @@ export function StudentManagementModule() {
                   onChange={(e) => setStudentForm({ ...studentForm, fullNameEn: e.target.value })}
                   placeholder="English full name"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
-              <div>
-                <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
-                  <span>Login User ID (Immutable)</span>
-                  <Lock className="w-3 h-3 text-slate-400" />
-                </label>
-                <input
-                  type="text"
-                  readOnly
-                  value={
-                    editingStudent
-                      ? editingStudent.login_user_id || 'Not assigned'
-                      : loginUserIdPreview || 'Auto-assigned 8–10 digit ID'
-                  }
-                  className="w-full px-3 py-2 text-sm font-mono font-semibold text-blue-800 bg-slate-100 border border-slate-300 rounded-md cursor-not-allowed"
                 />
               </div>
               <div>
@@ -1578,14 +1617,106 @@ export function StudentManagementModule() {
               </div>
             </div>
 
-            {!editingStudent && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
-                <KeyRound className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-                <span>
-                  No email address or manual password is required for student admission. A permanent numeric Login User ID and temporary password are generated automatically on save.
+            {/* Auto-Generated / Managed Login Credentials Strip */}
+            <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-900">
+                  <KeyRound className="w-3.5 h-3.5 text-blue-700" />
+                  <span>Student Portal Login Credentials</span>
+                </span>
+                <span className="text-[11px] text-blue-700">
+                  {!editingStudent ? 'Included in admission document' : 'Editable by administrator'}
                 </span>
               </div>
-            )}
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                    <span>Login User ID (Immutable)</span>
+                    <Lock className="w-3 h-3 text-slate-400" />
+                  </label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={
+                      editingStudent
+                        ? editingStudent.login_user_id || 'Not assigned'
+                        : loginUserIdPreview || 'Auto-assigned 8–10 digit ID'
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono font-semibold text-blue-800 bg-white/80 border border-blue-200 rounded-md cursor-not-allowed"
+                  />
+                </div>
+                <div>
+                  <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                    <span>{editingStudent ? 'Student Login Password' : 'Auto-Generated Password'}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentForm((prev) => ({ ...prev, password: createClientReadablePassword(10) }));
+                        setPasswordEdited(true);
+                        setShowPasswordInput(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-900 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Generate New</span>
+                    </button>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <input
+                        type={showPasswordInput ? 'text' : 'password'}
+                        minLength={8}
+                        value={studentForm.password}
+                        onChange={(e) => {
+                          setStudentForm({ ...studentForm, password: e.target.value });
+                          setPasswordEdited(true);
+                        }}
+                        placeholder={
+                          editingStudent
+                            ? 'Enter new 8+ char password to reset'
+                            : 'Auto-generated password'
+                        }
+                        className="w-full pl-3 pr-9 py-2 text-sm font-mono font-semibold text-slate-900 bg-white border border-blue-200 rounded-md"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPasswordInput((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                        title={showPasswordInput ? 'Hide password' : 'Show password'}
+                        aria-label={showPasswordInput ? 'Hide password' : 'Show password'}
+                      >
+                        {showPasswordInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {studentForm.password && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(studentForm.password);
+                            addToast('success', 'Password copied');
+                          } catch {
+                            addToast('error', 'Clipboard unavailable');
+                          }
+                        }}
+                        className="p-2 text-slate-600 bg-white border border-blue-200 hover:bg-blue-50 rounded-md cursor-pointer"
+                        title="Copy password"
+                        aria-label="Copy password"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] text-blue-900/80">
+                {!editingStudent
+                  ? 'No email address is required. Both the permanent Login User ID and auto-generated password above are saved with the student admission document.'
+                  : Number(editingStudent.password_changed_by_student) === 1 && !passwordEdited
+                    ? 'Notice: This student changed their password after initial login. Enter or generate a new password above and save to reset it.'
+                    : 'View the stored admission password or enter/generate a new 8+ character password above and save if the student forgot their password.'}
+              </p>
+            </div>
 
             <div className="grid sm:grid-cols-3 gap-3">
               <div>
@@ -2185,6 +2316,25 @@ export function StudentManagementModule() {
           user?.roles?.some((r) => ['org_owner', 'org_admin', 'academic_admin'].includes(r)) ||
             ['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '')
         )}
+        canManagePassword={Boolean(
+          user?.roles?.some((r) => ['super_admin', 'org_owner', 'org_admin', 'academic_admin'].includes(r)) ||
+            ['super_admin', 'org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '')
+        )}
+        onStudentPasswordUpdated={(newPassword) => {
+          setStudent360((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  student: {
+                    ...prev.student,
+                    portal_password: newPassword,
+                    password_changed_by_student: 0,
+                  },
+                }
+              : null
+          );
+          refreshAll();
+        }}
         onEditStudent={(st) => {
           setStudent360(null);
           openEditStudentModal(st);
@@ -2623,10 +2773,24 @@ export function StudentManagementModule() {
               </div>
 
               <div className="no-print flex flex-wrap items-center justify-end gap-2 pt-2">
+                {generatedCredentials.userId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const uid = generatedCredentials.userId!;
+                      setGeneratedCredentials(null);
+                      openStudent360Profile(uid);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>View Admission Document</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCopyCredentials}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
                 >
                   {copiedCreds ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedCreds ? 'Copied' : 'Copy Credentials'}</span>
@@ -2634,7 +2798,7 @@ export function StudentManagementModule() {
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Print Slip</span>
@@ -2642,7 +2806,7 @@ export function StudentManagementModule() {
                 <button
                   type="button"
                   onClick={() => setGeneratedCredentials(null)}
-                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
                 >
                   Done
                 </button>

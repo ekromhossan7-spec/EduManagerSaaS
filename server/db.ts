@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
+import { setPersistedEncryptionSeed } from './auth.ts';
 
 const tursoUrl = (process.env.TURSO_DATABASE_URL || '')
   .trim()
@@ -222,7 +224,33 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v11_2026_12_05';
+const SCHEMA_VERSION = 'v12_2026_12_05b';
+
+async function loadOrCreatePersistedCipherKey(): Promise<void> {
+  if ((process.env.SESSION_SECRET || process.env.TURSO_AUTH_TOKEN || '').trim()) return;
+  try {
+    const existing = await queryOne<{ value: string }>(
+      "SELECT value FROM system_meta WHERE key = 'credential_cipher_key'"
+    );
+    if (existing?.value) {
+      setPersistedEncryptionSeed(existing.value);
+      return;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    await execSql(
+      "INSERT OR IGNORE INTO system_meta (key, value) VALUES ('credential_cipher_key', ?)",
+      [generated]
+    );
+    const saved = await queryOne<{ value: string }>(
+      "SELECT value FROM system_meta WHERE key = 'credential_cipher_key'"
+    );
+    if (saved?.value) {
+      setPersistedEncryptionSeed(saved.value);
+    }
+  } catch {
+    // system_meta does not exist yet on first initialization
+  }
+}
 
 let initPromise: Promise<void> | null = null;
 
@@ -246,6 +274,7 @@ export async function initializeDatabase(): Promise<void> {
         "SELECT value FROM system_meta WHERE key = 'schema_version'"
       );
       if (ver?.value === SCHEMA_VERSION) {
+        await loadOrCreatePersistedCipherKey();
         return;
       }
     } catch {
@@ -1079,6 +1108,8 @@ export async function initializeDatabase(): Promise<void> {
         ['village_area', "TEXT DEFAULT ''"],
         ['notes', "TEXT DEFAULT ''"],
         ['remarks', "TEXT DEFAULT ''"],
+        ['encrypted_login_password', "TEXT DEFAULT ''"],
+        ['password_changed_by_student', 'INTEGER NOT NULL DEFAULT 0'],
       ]),
       ensureColumns('student_enrollments', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
@@ -1348,6 +1379,7 @@ export async function initializeDatabase(): Promise<void> {
     await seedReferenceData();
     await backfillLegacyPaymentsAndHeads();
     await backfillNumericIdsAndStudentRoles();
+    await loadOrCreatePersistedCipherKey();
 
     await execSql(
       "INSERT OR REPLACE INTO system_meta (key, value) VALUES ('schema_version', ?)",

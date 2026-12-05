@@ -3,6 +3,8 @@ import type { Express, Response } from 'express';
 import { execSql, queryAll, queryOne, withTransaction } from '../db.ts';
 import {
   ACADEMIC_ROLES,
+  decryptSecret,
+  encryptSecret,
   getClientIp,
   hashPassword,
   hasRole,
@@ -31,6 +33,23 @@ import {
   setUserRole,
 } from '../helpers.ts';
 import { buildStudentAcademicHistory } from './exams.ts';
+
+function attachStudentCredentialFields<T extends Record<string, unknown>>(
+  row: T,
+  canViewCredentials: boolean
+): T {
+  const clone = { ...row } as Record<string, unknown>;
+  const enc = typeof clone.encrypted_login_password === 'string' ? clone.encrypted_login_password : '';
+  delete clone.encrypted_login_password;
+  if (canViewCredentials) {
+    clone.portal_password = enc ? decryptSecret(enc) : '';
+    clone.password_changed_by_student = Number(clone.password_changed_by_student ?? 0);
+  } else {
+    delete clone.portal_password;
+    delete clone.password_changed_by_student;
+  }
+  return clone as T;
+}
 
 export function registerAcademicRoutes(app: Express): void {
   // =========================================================================
@@ -1087,6 +1106,7 @@ export function registerAcademicRoutes(app: Express): void {
              sp.guardian_name, sp.guardian_phone, sp.guardian_email, sp.guardian_relation, sp.guardian_address,
              sp.present_address, sp.permanent_address, sp.district, sp.upazila, sp.village_area,
              sp.emergency_contact, sp.previous_institution, sp.notes, sp.remarks, sp.enrollment_date,
+             sp.encrypted_login_password, sp.password_changed_by_student,
              c.name as class_name, c.code as class_code,
              sec.name as section_name,
              ses.name as session_name
@@ -1105,9 +1125,12 @@ export function registerAcademicRoutes(app: Express): void {
         getInstitutionSettings(orgId),
       ]);
 
-      const users = rawUsers.map((u) =>
-        u.role === 'student' ? sanitizeStudentRecordForRole(u, req.user!.primaryRole, settings.fieldPermissions) : u
-      );
+      const canViewStudentCredentials = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
+      const users = rawUsers.map((u) => {
+        const sanitized =
+          u.role === 'student' ? sanitizeStudentRecordForRole(u, req.user!.primaryRole, settings.fieldPermissions) : u;
+        return attachStudentCredentialFields(sanitized, u.role === 'student' && canViewStudentCredentials);
+      });
 
       res.json({ users });
     } catch (err) {
@@ -1246,7 +1269,8 @@ export function registerAcademicRoutes(app: Express): void {
         attempts++;
       }
 
-      res.json({ studentCode, admissionNumber, loginUserId });
+      const temporaryPassword = generateTemporaryPassword(10);
+      res.json({ studentCode, admissionNumber, loginUserId, temporaryPassword });
     } catch (err) {
       console.error('Generate next student codes failed:', err);
       res.status(500).json({ error: 'Failed to generate student ID.' });
@@ -1371,6 +1395,7 @@ export function registerAcademicRoutes(app: Express): void {
              sp.guardian_name, sp.guardian_phone, sp.guardian_email, sp.guardian_relation, sp.guardian_address,
              sp.present_address, sp.permanent_address, sp.district, sp.upazila, sp.village_area,
              sp.emergency_contact, sp.previous_institution, sp.notes, sp.remarks, sp.enrollment_date,
+             sp.encrypted_login_password, sp.password_changed_by_student,
              c.name as class_name, c.code as class_code,
              sec.name as section_name,
              ses.name as session_name
@@ -1388,8 +1413,12 @@ export function registerAcademicRoutes(app: Express): void {
         getInstitutionSettings(orgId),
       ]);
 
+      const canViewStudentCredentials = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
       const students = rawStudents.map((s) =>
-        sanitizeStudentRecordForRole(s, req.user!.primaryRole, settings.fieldPermissions)
+        attachStudentCredentialFields(
+          sanitizeStudentRecordForRole(s, req.user!.primaryRole, settings.fieldPermissions),
+          canViewStudentCredentials
+        )
       );
 
       res.json({
@@ -1601,8 +1630,9 @@ export function registerAcademicRoutes(app: Express): void {
                father_name, father_mobile, mother_name, mother_mobile,
                guardian_name, guardian_phone, guardian_email, guardian_relation, guardian_address,
                present_address, permanent_address, district, upazila, village_area,
-               emergency_contact, previous_institution, notes, remarks
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               emergency_contact, previous_institution, notes, remarks,
+               encrypted_login_password, password_changed_by_student
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
             [
               createdId,
               orgId,
@@ -1644,6 +1674,7 @@ export function registerAcademicRoutes(app: Express): void {
               sanitizeText(req.body?.previousInstitution, 160),
               sanitizeText(req.body?.notes, 500),
               sanitizeText(req.body?.remarks, 500),
+              encryptSecret(effectivePassword),
             ],
             tx
           );
@@ -1789,6 +1820,15 @@ export function registerAcademicRoutes(app: Express): void {
           res.status(409).json({ error: 'Email already used.' });
           return;
         }
+      }
+
+      const rawNewStudentPassword =
+        targetIsStudent && typeof req.body?.password === 'string' && req.body.password.length > 0
+          ? req.body.password
+          : '';
+      if (rawNewStudentPassword && rawNewStudentPassword.length < 8) {
+        res.status(400).json({ error: 'Student password must be at least 8 characters.' });
+        return;
       }
 
       const corrId = crypto.randomUUID().slice(0, 12);
@@ -2176,6 +2216,35 @@ export function registerAcademicRoutes(app: Express): void {
             tx
           );
 
+          if (rawNewStudentPassword) {
+            await execSql(
+              "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
+              [hashPassword(rawNewStudentPassword), targetId, orgId],
+              tx
+            );
+            await execSql(
+              'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ? AND organization_id = ?',
+              [encryptSecret(rawNewStudentPassword), targetId, orgId],
+              tx
+            );
+            await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId], tx);
+            await logAuditEvent({
+              organizationId: orgId,
+              actor: req.user!,
+              actionType: 'UPDATE',
+              module: 'Security',
+              entityType: 'Student',
+              entityId: String(prev?.student_code || targetId),
+              entityLabel: studentLabel,
+              fieldName: 'password_reset',
+              previousValue: '***',
+              newValue: 'admin_updated',
+              reason: reasonText,
+              correlationId: corrId,
+              ipAddress: clientIp,
+            }, tx);
+          }
+
           if (req.body?.academicStatus !== undefined) {
             const derivedUserStatus = nextAcademicStatus === 'inactive' ? 'inactive' : 'active';
             await execSql(
@@ -2215,7 +2284,7 @@ export function registerAcademicRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/org/users/:id/reset-password', requireAuth, requireRole(ORG_ADMIN_ROLES), async (req: AuthRequest, res: Response) => {
+  app.post('/api/org/users/:id/reset-password', requireAuth, requireRole([...ORG_ADMIN_ROLES, 'academic_admin']), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
       const targetId = Number(req.params.id);
@@ -2231,18 +2300,35 @@ export function registerAcademicRoutes(app: Express): void {
         return;
       }
 
-      await execSql("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?", [
-        hashPassword(newPassword),
-        targetId,
-        orgId,
-      ]);
-      await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId]);
+      const callerIsOrgAdmin = ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r));
+      const targetIsStudent = target.roles.includes('student');
+      if (!callerIsOrgAdmin && !targetIsStudent) {
+        res.status(403).json({ error: 'Academic Admins can only reset student passwords.' });
+        return;
+      }
+
+      await withTransaction(async (tx) => {
+        await execSql(
+          "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
+          [hashPassword(newPassword), targetId, orgId],
+          tx
+        );
+        if (targetIsStudent) {
+          await execSql(
+            'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ? AND organization_id = ?',
+            [encryptSecret(newPassword), targetId, orgId],
+            tx
+          );
+        }
+        await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId], tx);
+      });
+
       await logAuditEvent({
         organizationId: orgId,
         actor: req.user!,
         actionType: 'UPDATE',
         module: 'Security',
-        entityType: 'User',
+        entityType: targetIsStudent ? 'Student' : 'User',
         entityId: targetId,
         entityLabel: target.fullName,
         fieldName: 'password_reset',
@@ -2251,7 +2337,10 @@ export function registerAcademicRoutes(app: Express): void {
         ipAddress: getClientIp(req),
       });
 
-      res.json({ message: 'Password reset successfully.' });
+      res.json({
+        message: 'Password reset successfully.',
+        ...(targetIsStudent ? { portalPassword: newPassword } : {}),
+      });
     } catch (err) {
       console.error('Reset password failed:', err);
       res.status(500).json({ error: 'Failed to reset password.' });
@@ -2350,9 +2439,11 @@ export function registerAcademicRoutes(app: Express): void {
         return;
       }
 
-      const student = sanitizeStudentRecordForRole(rawStudent, req.user!.primaryRole, settings.fieldPermissions);
-
-      const canViewStudentAudit = hasRole(req.user, ...ORG_ADMIN_ROLES, 'academic_admin');
+      const canViewStudentAudit = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
+      const student = attachStudentCredentialFields(
+        sanitizeStudentRecordForRole(rawStudent, req.user!.primaryRole, settings.fieldPermissions),
+        canViewStudentAudit
+      );
 
       const [organization, guardians, enrollments, promotions, results, assignments, payments, dues, auditHistory] =
         await Promise.all([

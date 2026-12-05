@@ -3,6 +3,7 @@ import type { Express, Response } from 'express';
 import { ensureInstitutionDefaults, execSql, queryAll, queryOne, withTransaction } from '../db.ts';
 import {
   ACADEMIC_ROLES,
+  encryptSecret,
   FINANCE_ROLES,
   hasRole,
   hashPassword,
@@ -333,8 +334,8 @@ export function registerBulkRoutes(app: Express): void {
                 `INSERT INTO student_profiles (
                    user_id, organization_id, class_id, section_id, session_id, student_code, admission_number, roll_number,
                    admission_date, date_of_birth, gender, blood_group, guardian_name, guardian_phone, guardian_email,
-                   present_address, emergency_contact
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                   present_address, emergency_contact, encrypted_login_password, password_changed_by_student
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
                 [
                   createdId,
                   orgId,
@@ -353,6 +354,7 @@ export function registerBulkRoutes(app: Express): void {
                   sanitizeText(r.guardian_email, 160),
                   sanitizeText(r.present_address || r.address, 240),
                   sanitizeText(r.emergency_contact, 40),
+                  encryptSecret(rowPassword),
                 ],
                 tx
               );

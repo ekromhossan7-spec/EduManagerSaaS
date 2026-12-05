@@ -5,6 +5,7 @@ import {
   ALL_ROLES,
   clearSessionCookie,
   createSession,
+  encryptSecret,
   extractTokenFromRequest,
   getClientIp,
   getEnvSuperAdminConfig,
@@ -488,6 +489,10 @@ export function registerRoutes(app: Express): void {
         hashPassword(newPassword),
         req.user!.id,
       ]);
+      await execSql(
+        'UPDATE student_profiles SET password_changed_by_student = 1 WHERE user_id = ?',
+        [req.user!.id]
+      );
 
       if (req.sessionToken) {
         await execSql('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', [
@@ -1677,6 +1682,12 @@ export function registerRoutes(app: Express): void {
         hashPassword(newPassword),
         userId,
       ]);
+      if (target && target.roles.includes('student')) {
+        await execSql(
+          'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ?',
+          [encryptSecret(newPassword), userId]
+        );
+      }
       await execSql('DELETE FROM sessions WHERE user_id = ? AND user_id != ?', [userId, req.user!.id]);
       if (target) {
         await logAuditEvent({

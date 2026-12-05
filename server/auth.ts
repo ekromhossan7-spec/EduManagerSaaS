@@ -71,10 +71,16 @@ export interface AuthRequest extends Request {
 
 export const SESSION_COOKIE_NAME = 'edumanage_session';
 
-// Server-side AES-256-GCM key derivation for payment gateway secrets
+// Server-side AES-256-GCM key derivation for payment gateway & student login credentials
 const runtimeFallbackKey = crypto.randomBytes(32);
+let persistedFallbackSeed = '';
+
+export function setPersistedEncryptionSeed(seed: string): void {
+  persistedFallbackSeed = seed.trim();
+}
+
 function getEncryptionKey(): Buffer {
-  const seed = (process.env.SESSION_SECRET || process.env.TURSO_AUTH_TOKEN || '').trim();
+  const seed = (process.env.SESSION_SECRET || process.env.TURSO_AUTH_TOKEN || persistedFallbackSeed || '').trim();
   if (!seed) return runtimeFallbackKey;
   return crypto.createHash('sha256').update(seed).digest();
 }
@@ -85,6 +91,23 @@ export function encryptSecret(plaintext: string): string {
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptSecret(ciphertext: string): string {
+  if (!ciphertext || typeof ciphertext !== 'string') return '';
+  const parts = ciphertext.split(':');
+  if (parts.length !== 3) return '';
+  try {
+    const iv = Buffer.from(parts[0], 'hex');
+    const tag = Buffer.from(parts[1], 'hex');
+    const encrypted = Buffer.from(parts[2], 'hex');
+    if (iv.length !== 12 || tag.length !== 16) return '';
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
 }
 
 export function hashPassword(password: string): string {
