@@ -21,6 +21,7 @@ import {
 import {
   checkOrgUserLimit,
   generateTemporaryPassword,
+  generateUniqueLoginUserId,
   generateUniqueStudentCode,
   generateUniqueStudentLoginUserId,
   getInstitutionSettings,
@@ -33,6 +34,17 @@ import {
   setUserRole,
 } from '../helpers.ts';
 import { buildStudentAcademicHistory } from './exams.ts';
+
+const STAFF_CREDENTIAL_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin'];
+
+const ROLE_DISPLAY_NAMES: Record<string, string> = {
+  org_admin: 'Institution Admin',
+  academic_admin: 'Academic Admin',
+  accountant: 'Accountant',
+  teacher: 'Teacher',
+  student: 'Student',
+  guardian: 'Guardian',
+};
 
 function attachStudentCredentialFields<T extends Record<string, unknown>>(
   row: T,
@@ -1277,6 +1289,26 @@ export function registerAcademicRoutes(app: Express): void {
     }
   });
 
+  app.get('/api/org/staff/next-credentials', requireAuth, requireRole([...ORG_ADMIN_ROLES, 'academic_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const [loginUserId, countRow] = await Promise.all([
+        generateUniqueLoginUserId(orgId),
+        queryOne<{ cnt: number; max_id: number }>(
+          'SELECT COUNT(*) as cnt, COALESCE(MAX(id), 0) as max_id FROM teacher_profiles WHERE organization_id = ?',
+          [orgId]
+        ),
+      ]);
+      const seq = Number(countRow?.cnt ?? 0) + 1;
+      const employeeCode = `TCH-${String(seq).padStart(3, '0')}`;
+      const temporaryPassword = generateTemporaryPassword(10);
+      res.json({ loginUserId, temporaryPassword, employeeCode });
+    } catch (err) {
+      console.error('Generate next staff credentials failed:', err);
+      res.status(500).json({ error: 'Failed to generate staff login credentials.' });
+    }
+  });
+
   app.get('/api/org/students/dashboard', requireAuth, requireRole(STAFF_ROLES), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
@@ -1470,7 +1502,10 @@ export function registerAcademicRoutes(app: Express): void {
         return;
       }
 
-      if (role !== 'student') {
+      const isStaffCredRole = STAFF_CREDENTIAL_ROLES.includes(role);
+      const isAutoCredRole = role === 'student' || isStaffCredRole;
+
+      if (!isAutoCredRole) {
         if (!isValidEmail(email)) {
           res.status(400).json({ error: 'Valid email address is required.' });
           return;
@@ -1570,12 +1605,12 @@ export function registerAcademicRoutes(app: Express): void {
         : 'active';
       const effectiveUserStatus = academicStatus === 'inactive' ? 'inactive' : status;
 
-      const effectivePassword = role === 'student' && !rawPassword ? generateTemporaryPassword(10) : rawPassword;
+      const effectivePassword = isAutoCredRole && !rawPassword ? generateTemporaryPassword(10) : rawPassword;
       const passwordHash = hashPassword(effectivePassword);
       const mobileInput = sanitizeText(req.body?.mobile || req.body?.guardianPhone, 40);
 
       const createdOutcome = await withTransaction(async (tx) => {
-        const loginUserId = role === 'student' ? await generateUniqueStudentLoginUserId(orgId, tx) : null;
+        const loginUserId = isAutoCredRole ? await generateUniqueLoginUserId(orgId, tx) : null;
         const result = await execSql(
           `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified)
            VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
@@ -1587,15 +1622,17 @@ export function registerAcademicRoutes(app: Express): void {
 
         let createdStudentCode = '';
         let createdAdmissionNumber = '';
+        let createdEmployeeCode = '';
 
         if (role === 'teacher') {
+          createdEmployeeCode = sanitizeText(req.body?.employeeCode, 40) || `TCH-${String(createdId).padStart(3, '0')}`;
           await execSql(
             `INSERT INTO teacher_profiles (user_id, organization_id, employee_code, designation, department, qualification, mobile, address)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               createdId,
               orgId,
-              sanitizeText(req.body?.employeeCode, 40) || `TCH-${String(createdId).padStart(3, '0')}`,
+              createdEmployeeCode,
               sanitizeText(req.body?.designation, 80) || 'Assistant Teacher',
               sanitizeText(req.body?.department, 80),
               sanitizeText(req.body?.qualification, 120),
@@ -1709,11 +1746,12 @@ export function registerAcademicRoutes(app: Express): void {
           loginUserId: loginUserId || '',
           studentCode: createdStudentCode,
           admissionNumber: createdAdmissionNumber,
+          employeeCode: createdEmployeeCode,
         };
       });
 
       const userId = createdOutcome.createdId;
-      const orgRow = role === 'student' ? await queryOne<{ name: string }>('SELECT name FROM organizations WHERE id = ?', [orgId]) : null;
+      const orgRow = isAutoCredRole ? await queryOne<{ name: string }>('SELECT name FROM organizations WHERE id = ?', [orgId]) : null;
       const clientIp = getClientIp(req);
       await Promise.all([
         logActivity({
@@ -1755,8 +1793,26 @@ export function registerAcademicRoutes(app: Express): void {
                 className,
               },
             }
-          : {}),
-        message: role === 'student' ? 'Student admitted and login credentials generated.' : 'Account created successfully.',
+          : isStaffCredRole
+            ? {
+                generatedCredentials: {
+                  loginUserId: createdOutcome.loginUserId,
+                  temporaryPassword: effectivePassword,
+                  employeeCode: createdOutcome.employeeCode,
+                  role,
+                  roleDisplay: ROLE_DISPLAY_NAMES[role] || role,
+                  email: email || '',
+                  fullName,
+                  organizationName: orgRow?.name || '',
+                },
+              }
+            : {}),
+        message:
+          role === 'student'
+            ? 'Student admitted and login credentials generated.'
+            : isStaffCredRole
+              ? 'Staff account created and login credentials generated.'
+              : 'Account created successfully.',
       });
     } catch (err) {
       console.error('Org create user failed:', err);

@@ -430,8 +430,8 @@ export function LoginPageRenderer({
           <div>
             <label className="block text-xs font-medium mb-1" style={{ color: c.labelColor }}>
               {config.emailLabel === 'Email Address'
-                ? 'Email Address or Student User ID'
-                : config.emailLabel || 'Email Address or Student User ID'}
+                ? 'Email Address or User ID'
+                : config.emailLabel || 'Email Address or User ID'}
             </label>
             <input
               type="text"
@@ -443,8 +443,8 @@ export function LoginPageRenderer({
               }
               placeholder={
                 config.emailPlaceholder === 'name@institution.edu'
-                  ? 'name@institution.edu or Student User ID'
-                  : config.emailPlaceholder || 'name@institution.edu or Student User ID'
+                  ? 'name@institution.edu or User ID'
+                  : config.emailPlaceholder || 'name@institution.edu or User ID'
               }
               style={{
                 backgroundColor: c.inputBgColor,

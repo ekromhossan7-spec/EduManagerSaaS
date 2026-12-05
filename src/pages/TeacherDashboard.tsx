@@ -4,6 +4,7 @@ import {
   Bell,
   BookOpen,
   Building2,
+  CalendarCheck2,
   ClipboardEdit,
   ClipboardList,
   FileSpreadsheet,
@@ -12,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { AssignmentsModule } from '../components/institution/AssignmentsModule.tsx';
+import { AttendanceModule } from '../components/institution/AttendanceModule.tsx';
 import { ExaminationModule } from '../components/institution/ExaminationModule.tsx';
 import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
@@ -81,6 +83,7 @@ export function TeacherDashboard() {
   const navItems: NavItem[] = [
     { id: 'overview', label: t('nav.teacherOverview', 'Teacher Overview'), icon: LayoutDashboard },
     { id: 'classes', label: t('nav.teacherClasses', 'Assigned Classes'), icon: BookOpen },
+    { id: 'attendance', label: t('nav.attendance', 'Attendance'), icon: CalendarCheck2 },
     {
       id: 'exam-grading-group',
       label: t('nav.examGrading', 'Examination & Grading'),
@@ -238,6 +241,8 @@ export function TeacherDashboard() {
         <ProfilePage />
       ) : TEACHER_EXAM_TABS[activeTab] ? (
         <ExaminationModule initialView={TEACHER_EXAM_TABS[activeTab]} />
+      ) : activeTab === 'attendance' ? (
+        <AttendanceModule />
       ) : activeTab === 'assignments' ? (
         <AssignmentsModule />
       ) : activeTab === 'notices' ? (

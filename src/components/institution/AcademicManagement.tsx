@@ -2,16 +2,23 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Calendar,
+  Check,
+  Copy,
   Eye,
+  EyeOff,
   KeyRound,
   Layers,
   Link2,
+  Lock,
   Pencil,
   Plus,
+  Printer,
+  RefreshCw,
   Trash2,
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { BulkImportModal, CsvExportButton } from '../ui/BulkCsvTools.tsx';
 import { DataTable, type ColumnDef } from '../ui/DataTable.tsx';
@@ -59,6 +66,42 @@ const SUBJECT_TYPE_LABELS: Record<string, string> = {
 };
 
 const STAFF_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin', 'org_owner'];
+const STAFF_CREDENTIAL_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin'];
+
+interface GeneratedAccountCredentials {
+  loginUserId: string;
+  temporaryPassword: string;
+  employeeCode?: string;
+  studentCode?: string;
+  admissionNumber?: string;
+  role?: string;
+  roleDisplay?: string;
+  email?: string;
+  fullName: string;
+  organizationName?: string;
+  className?: string;
+}
+
+function createReadablePassword(length = 10): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = `${upper}${lower}${digits}`;
+  const randomIdx = (max: number) => {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    return buf[0] % max;
+  };
+  const chars = [upper[randomIdx(upper.length)], lower[randomIdx(lower.length)], digits[randomIdx(digits.length)]];
+  while (chars.length < Math.max(8, length)) {
+    chars.push(all[randomIdx(all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomIdx(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
 
 export function AcademicManagement({ section }: AcademicManagementProps) {
   const { user, addToast } = useAuth();
@@ -171,6 +214,10 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   const [editingUser, setEditingUser] = useState<PlatformUserRecord | null>(null);
   const [lockRoleToStudent, setLockRoleToStudent] = useState(false);
   const [viewUserTarget, setViewUserTarget] = useState<PlatformUserRecord | null>(null);
+  const [loginUserIdPreview, setLoginUserIdPreview] = useState('');
+  const [showCreatePassword, setShowCreatePassword] = useState(true);
+  const [generatedCredentials, setGeneratedCredentials] = useState<GeneratedAccountCredentials | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
   const [userForm, setUserForm] = useState({
     fullName: '',
     email: '',
@@ -526,13 +573,55 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   // -------------------------------------------------------------------------
   // Handlers: Users, Staff, Students & Guardians
   // -------------------------------------------------------------------------
+  const loadNextCredentialPreview = useCallback(
+    async (role: RoleName) => {
+      try {
+        if (STAFF_CREDENTIAL_ROLES.includes(role)) {
+          const res = await apiFetch<{
+            loginUserId: string;
+            temporaryPassword: string;
+            employeeCode: string;
+          }>('/api/org/staff/next-credentials');
+          setLoginUserIdPreview(res.loginUserId || '');
+          setUserForm((prev) => ({
+            ...prev,
+            password: prev.password || res.temporaryPassword || createReadablePassword(10),
+            employeeCode: role === 'teacher' && !prev.employeeCode ? res.employeeCode || '' : prev.employeeCode,
+          }));
+        } else if (role === 'student') {
+          const res = await apiFetch<{
+            loginUserId: string;
+            temporaryPassword: string;
+            studentCode: string;
+            admissionNumber: string;
+          }>('/api/org/students/next-codes');
+          setLoginUserIdPreview(res.loginUserId || '');
+          setUserForm((prev) => ({
+            ...prev,
+            password: prev.password || res.temporaryPassword || createReadablePassword(10),
+            studentCode: prev.studentCode || res.studentCode || '',
+            admissionNumber: prev.admissionNumber || res.admissionNumber || '',
+          }));
+        } else {
+          setLoginUserIdPreview('');
+        }
+      } catch {
+        setLoginUserIdPreview('');
+      }
+    },
+    []
+  );
+
   const openCreateUserModal = (defaultRole: RoleName = 'student', options?: { lockStudent?: boolean }) => {
     setEditingUser(null);
     setLockRoleToStudent(Boolean(options?.lockStudent));
+    const isAutoCred = defaultRole === 'student' || STAFF_CREDENTIAL_ROLES.includes(defaultRole);
+    setLoginUserIdPreview('');
+    setShowCreatePassword(isAutoCred);
     setUserForm({
       fullName: '',
       email: '',
-      password: '',
+      password: isAutoCred ? createReadablePassword(10) : '',
       role: defaultRole,
       status: 'active',
       classId: defaultRole === 'student' && classes[0] ? String(classes[0].id) : '',
@@ -564,6 +653,9 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       address: '',
     });
     setUserModalOpen(true);
+    if (isAutoCred) {
+      loadNextCredentialPreview(defaultRole);
+    }
   };
 
   const openEditUserModal = (u: PlatformUserRecord, options?: { lockStudent?: boolean }) => {
@@ -622,11 +714,18 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         });
         addToast('success', 'Account updated', `${userForm.fullName} updated.`);
       } else {
-        await apiFetch('/api/org/users', {
+        const res = await apiFetch<{
+          user?: PlatformUserRecord;
+          generatedCredentials?: GeneratedAccountCredentials;
+        }>('/api/org/users', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
         addToast('success', 'Account created', `${userForm.fullName} added.`);
+        if (res.generatedCredentials) {
+          setCopiedCreds(false);
+          setGeneratedCredentials(res.generatedCredentials);
+        }
       }
       setUserModalOpen(false);
       await loadData();
@@ -634,6 +733,30 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       addToast('error', 'Save failed', err instanceof ApiError ? err.message : undefined);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCopyCredentials = async () => {
+    if (!generatedCredentials) return;
+    const isStudent = Boolean(generatedCredentials.studentCode);
+    const lines = [
+      `${generatedCredentials.organizationName || user?.organizationName || 'EduManage'} — ${
+        isStudent ? 'Student Login Credentials' : 'Staff Login Credentials'
+      }`,
+      `Name: ${generatedCredentials.fullName}`,
+      generatedCredentials.roleDisplay ? `Role: ${generatedCredentials.roleDisplay}` : null,
+      generatedCredentials.employeeCode ? `Employee Code: ${generatedCredentials.employeeCode}` : null,
+      generatedCredentials.studentCode ? `Student ID: ${generatedCredentials.studentCode}` : null,
+      generatedCredentials.email ? `Email: ${generatedCredentials.email}` : null,
+      `User ID: ${generatedCredentials.loginUserId}`,
+      `Password: ${generatedCredentials.temporaryPassword}`,
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedCreds(true);
+      addToast('success', 'Credentials copied to clipboard');
+    } catch {
+      addToast('error', 'Clipboard unavailable', 'Please copy the User ID and Password manually.');
     }
   };
 
@@ -796,15 +919,20 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         <div>
           <p className="font-medium text-slate-900">{r.full_name}</p>
           <p className="text-xs text-slate-500 font-mono">
-            {r.student_code || r.employee_code || `USR-${r.id}`}
+            {r.student_code || r.employee_code || r.login_user_id || `USR-${r.id}`}
           </p>
         </div>
       ),
     },
     {
       key: 'email',
-      header: 'Email Address',
-      render: (r) => <span className="text-xs text-slate-700">{r.email}</span>,
+      header: 'Email / Login ID',
+      render: (r) => (
+        <div className="text-xs text-slate-700">
+          {r.email ? <p>{r.email}</p> : <p className="text-slate-400">No email linked</p>}
+          {r.login_user_id && <p className="font-mono text-[11px] text-blue-700">User ID: {r.login_user_id}</p>}
+        </div>
+      ),
     },
     {
       key: 'mobile',
@@ -902,6 +1030,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
           <p className="font-medium text-slate-900">{r.full_name}</p>
           <p className="text-xs text-slate-500">
             {r.employee_code ? <span className="font-mono text-slate-700">{r.employee_code} · </span> : null}
+            {r.login_user_id ? <span className="font-mono text-blue-700">ID: {r.login_user_id}{r.email ? ' · ' : ''}</span> : null}
             {r.email}
           </p>
         </div>
@@ -2945,107 +3074,228 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         maxWidth="xl"
       >
         <form onSubmit={handleSaveUser} className="space-y-4">
-          <div className="grid sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
-              <input
-                type="text"
-                required
-                value={userForm.fullName}
-                onChange={(e) => setUserForm({ ...userForm, fullName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
-              <input
-                type="email"
-                required
-                value={userForm.email}
-                onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            {!editingUser ? (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={userForm.password}
-                  onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                  placeholder="Min 8 chars"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number</label>
-                <input
-                  type="text"
-                  value={userForm.mobile}
-                  onChange={(e) => setUserForm({ ...userForm, mobile: e.target.value })}
-                  placeholder="+8801XXXXXXXXX"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
-            )}
-          </div>
+          {(() => {
+            const isAutoCredRole =
+              !editingUser &&
+              (userForm.role === 'student' || STAFF_CREDENTIAL_ROLES.includes(userForm.role));
+            return (
+              <>
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={userForm.fullName}
+                      onChange={(e) => setUserForm({ ...userForm, fullName: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {isAutoCredRole ? 'Email (Optional)' : 'Email'}
+                    </label>
+                    <input
+                      type="email"
+                      required={!isAutoCredRole}
+                      value={userForm.email}
+                      onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
+                      placeholder={isAutoCredRole ? 'Optional if using User ID' : 'name@institution.edu'}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  {!editingUser && !isAutoCredRole ? (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={userForm.password}
+                        onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                        placeholder="Min 8 chars"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number</label>
+                      <input
+                        type="text"
+                        value={userForm.mobile}
+                        onChange={(e) => setUserForm({ ...userForm, mobile: e.target.value })}
+                        placeholder="+8801XXXXXXXXX"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  )}
+                </div>
 
-          <div className="grid sm:grid-cols-3 gap-3">
-            {!lockRoleToStudent ? (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Account Role</label>
-                <select
-                  value={userForm.role || 'student'}
-                  onChange={(e) => setUserForm({ ...userForm, role: e.target.value as RoleName })}
-                  disabled={Boolean(editingUser && editingUser.id === user?.id)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100"
-                >
-                  <option value="student">Student</option>
-                  <option value="teacher">Teacher</option>
-                  <option value="guardian">Guardian</option>
-                  {isOwnerOrAdmin && <option value="academic_admin">Academic Admin</option>}
-                  {isOwnerOrAdmin && <option value="accountant">Accountant</option>}
-                  {isOwnerOrAdmin && <option value="org_admin">Institution Admin</option>}
-                </select>
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Account Role</label>
-                <input
-                  type="text"
-                  readOnly
-                  value="Student"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md bg-slate-50 text-slate-700"
-                />
-              </div>
-            )}
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
-              <select
-                value={userForm.status || 'active'}
-                onChange={(e) => setUserForm({ ...userForm, status: e.target.value as 'active' | 'inactive' })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
-              </select>
-            </div>
-            {!editingUser && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number</label>
-                <input
-                  type="text"
-                  value={userForm.mobile}
-                  onChange={(e) => setUserForm({ ...userForm, mobile: e.target.value })}
-                  placeholder="+8801XXXXXXXXX"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
-            )}
-          </div>
+                <div className="grid sm:grid-cols-3 gap-3">
+                  {!lockRoleToStudent ? (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Account Role</label>
+                      <select
+                        value={userForm.role || 'student'}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as RoleName;
+                          const nextIsAuto =
+                            nextRole === 'student' || STAFF_CREDENTIAL_ROLES.includes(nextRole);
+                          setUserForm((prev) => ({
+                            ...prev,
+                            role: nextRole,
+                            password: nextIsAuto
+                              ? prev.password || createReadablePassword(10)
+                              : '',
+                            designation:
+                              nextRole === 'teacher' && !prev.designation ? 'Assistant Teacher' : prev.designation,
+                          }));
+                          if (!editingUser && nextIsAuto) {
+                            setShowCreatePassword(true);
+                            loadNextCredentialPreview(nextRole);
+                          } else {
+                            setLoginUserIdPreview('');
+                          }
+                        }}
+                        disabled={Boolean(editingUser && editingUser.id === user?.id)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white disabled:bg-slate-100"
+                      >
+                        <option value="student">Student</option>
+                        <option value="teacher">Teacher</option>
+                        <option value="guardian">Guardian</option>
+                        {isOwnerOrAdmin && <option value="academic_admin">Academic Admin</option>}
+                        {isOwnerOrAdmin && <option value="accountant">Accountant</option>}
+                        {isOwnerOrAdmin && <option value="org_admin">Institution Admin</option>}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Account Role</label>
+                      <input
+                        type="text"
+                        readOnly
+                        value="Student"
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md bg-slate-50 text-slate-700"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
+                    <select
+                      value={userForm.status || 'active'}
+                      onChange={(e) => setUserForm({ ...userForm, status: e.target.value as 'active' | 'inactive' })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                    </select>
+                  </div>
+                  {!editingUser && !isAutoCredRole && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number</label>
+                      <input
+                        type="text"
+                        value={userForm.mobile}
+                        onChange={(e) => setUserForm({ ...userForm, mobile: e.target.value })}
+                        placeholder="+8801XXXXXXXXX"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {isAutoCredRole && (
+                  <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-900">
+                        <KeyRound className="w-3.5 h-3.5 text-blue-700" />
+                        <span>
+                          {userForm.role === 'student'
+                            ? 'Auto-Generated Student Login Credentials'
+                            : 'Auto-Generated Staff Login Credentials'}
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-blue-700">
+                        Displayed for copy after saving
+                      </span>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                          <span>Login User ID (Auto-Generated)</span>
+                          <Lock className="w-3 h-3 text-slate-400" />
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={loginUserIdPreview || 'Auto-assigned unique ID'}
+                          className="w-full px-3 py-2 text-sm font-mono font-semibold text-blue-800 bg-white/90 border border-blue-200 rounded-md cursor-not-allowed"
+                        />
+                      </div>
+                      <div>
+                        <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                          <span>Auto-Generated Password</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUserForm((prev) => ({
+                                ...prev,
+                                password: createReadablePassword(10),
+                              }));
+                              setShowCreatePassword(true);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-900 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Generate New</span>
+                          </button>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative flex-1">
+                            <input
+                              type={showCreatePassword ? 'text' : 'password'}
+                              minLength={8}
+                              value={userForm.password}
+                              onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                              placeholder="Auto-generated secure password"
+                              className="w-full pl-3 pr-9 py-2 text-sm font-mono font-semibold text-slate-900 bg-white border border-blue-200 rounded-md"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowCreatePassword((prev) => !prev)}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                              title={showCreatePassword ? 'Hide password' : 'Show password'}
+                              aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
+                            >
+                              {showCreatePassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                          {userForm.password && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(userForm.password);
+                                  addToast('success', 'Password copied');
+                                } catch {
+                                  addToast('error', 'Clipboard unavailable');
+                                }
+                              }}
+                              className="p-2 text-slate-600 bg-white border border-blue-200 hover:bg-blue-50 rounded-md cursor-pointer"
+                              title="Copy password"
+                              aria-label="Copy password"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {userForm.role === 'teacher' && (
             <div className="pt-3 border-t border-slate-100 grid sm:grid-cols-3 gap-3">
@@ -3293,7 +3543,13 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
               </div>
               <div>
                 <p className="text-slate-500">Email Address</p>
-                <p className="font-medium text-slate-900 mt-0.5">{viewUserTarget.email}</p>
+                <p className="font-medium text-slate-900 mt-0.5">{viewUserTarget.email || '—'}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Login User ID</p>
+                <p className="font-mono font-semibold text-blue-700 mt-0.5">
+                  {viewUserTarget.login_user_id || '—'}
+                </p>
               </div>
               <div>
                 <p className="text-slate-500">Mobile Number</p>
@@ -3637,6 +3893,167 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         }
         onSuccess={loadData}
       />
+
+      {/* Generated Staff / Account Login Credentials Modal (Copyable & Printable) */}
+      {generatedCredentials && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setGeneratedCredentials(null);
+          }}
+        >
+          <div
+            id="print-report-root"
+            className="bg-white w-full max-w-lg rounded-lg border border-slate-200 shadow-xl overflow-hidden print:shadow-none print:border print:border-slate-300"
+          >
+            <div className="no-print flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-blue-700" />
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {generatedCredentials.studentCode ? 'Student Login Credentials' : 'Staff Login Credentials'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGeneratedCredentials(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                aria-label="Close credentials modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  {generatedCredentials.organizationName || user?.organizationName || 'Educational Institution'}
+                </p>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                  {generatedCredentials.studentCode ? 'Student Portal Access Slip' : 'Staff Portal Access Slip'}
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Share or copy these login credentials. The staff member can sign in with this User ID (or email) and generated password.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-md p-4">
+                <div>
+                  <span className="text-[11px] text-slate-500 block">Full Name</span>
+                  <span className="font-semibold text-slate-900">{generatedCredentials.fullName}</span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">
+                    {generatedCredentials.studentCode ? 'Class' : 'Assigned Role'}
+                  </span>
+                  <span className="font-semibold text-slate-900">
+                    {generatedCredentials.studentCode
+                      ? generatedCredentials.className || 'Assigned'
+                      : generatedCredentials.roleDisplay || generatedCredentials.role || 'Staff'}
+                  </span>
+                </div>
+                {generatedCredentials.employeeCode && (
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Employee Code</span>
+                    <span className="font-mono font-semibold text-slate-900">{generatedCredentials.employeeCode}</span>
+                  </div>
+                )}
+                {generatedCredentials.email && (
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Email Address</span>
+                    <span className="font-medium text-slate-900 break-all">{generatedCredentials.email}</span>
+                  </div>
+                )}
+                {generatedCredentials.studentCode && (
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Numeric Student ID</span>
+                    <span className="font-mono font-semibold text-slate-900">{generatedCredentials.studentCode}</span>
+                  </div>
+                )}
+                {generatedCredentials.admissionNumber && (
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Admission Number</span>
+                    <span className="font-mono font-semibold text-slate-900">{generatedCredentials.admissionNumber}</span>
+                  </div>
+                )}
+
+                <div className="col-span-2 pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Login User ID</span>
+                    <span className="text-base font-mono font-bold text-blue-700 tracking-wide">
+                      {generatedCredentials.loginUserId}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(generatedCredentials.loginUserId);
+                        addToast('success', 'User ID copied');
+                      } catch {
+                        addToast('error', 'Clipboard unavailable');
+                      }
+                    }}
+                    className="no-print inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>Copy ID</span>
+                  </button>
+                </div>
+
+                <div className="col-span-2 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Generated Password</span>
+                    <span className="text-base font-mono font-bold text-slate-900 tracking-wide">
+                      {generatedCredentials.temporaryPassword}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(generatedCredentials.temporaryPassword);
+                        addToast('success', 'Password copied');
+                      } catch {
+                        addToast('error', 'Clipboard unavailable');
+                      }
+                    }}
+                    className="no-print inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>Copy Password</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="no-print flex flex-wrap items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleCopyCredentials}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                >
+                  {copiedCreds ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedCreds ? 'Copied' : 'Copy Credentials'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Slip</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedCredentials(null)}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

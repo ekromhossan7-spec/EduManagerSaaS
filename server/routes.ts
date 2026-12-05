@@ -29,6 +29,8 @@ import {
   addDaysToIsoDate,
   addUserRole,
   generateOrgCode,
+  generateTemporaryPassword,
+  generateUniqueLoginUserId,
   generateUniqueNumericOrgCode,
   generateUniqueStudentCode,
   generateUniqueStudentLoginUserId,
@@ -46,6 +48,7 @@ import {
 } from './helpers.ts';
 import { registerAcademicRoutes } from './routes/academic.ts';
 import { registerAnnouncementRoutes } from './routes/announcements.ts';
+import { registerAttendanceRoutes } from './routes/attendance.ts';
 import { registerBulkRoutes } from './routes/bulk.ts';
 import { registerExamRoutes } from './routes/exams.ts';
 import { registerFinanceRoutes } from './routes/finance.ts';
@@ -1200,15 +1203,26 @@ export function registerRoutes(app: Express): void {
       const organizationId = req.body?.organizationId ? Number(req.body.organizationId) : null;
       const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
 
-      if (!fullName || fullName.length < 2 || password.length < 8) {
-        res.status(400).json({ error: 'Valid name and 8+ char password are required.' });
+      const staffAutoRoles: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin'];
+      const isAutoCredRole = (role === 'student' || staffAutoRoles.includes(role)) && Boolean(organizationId && Number.isInteger(organizationId));
+
+      if (!fullName || fullName.length < 2) {
+        res.status(400).json({ error: 'Valid name (min 2 chars) is required.' });
         return;
       }
-      if (role !== 'student' && !isValidEmail(email)) {
+      if (!isAutoCredRole && password.length < 8) {
+        res.status(400).json({ error: 'Valid 8+ char password is required.' });
+        return;
+      }
+      if (isAutoCredRole && password && password.length < 8) {
+        res.status(400).json({ error: 'Password must be at least 8 characters if specified.' });
+        return;
+      }
+      if (!isAutoCredRole && !isValidEmail(email)) {
         res.status(400).json({ error: 'Valid email address is required.' });
         return;
       }
-      if (role === 'student' && email && !isValidEmail(email)) {
+      if (isAutoCredRole && email && !isValidEmail(email)) {
         res.status(400).json({ error: 'Please enter a valid email address or leave blank.' });
         return;
       }
@@ -1229,11 +1243,12 @@ export function registerRoutes(app: Express): void {
         }
       }
 
-      const passwordHash = hashPassword(password);
+      const effectivePassword = isAutoCredRole && !password ? generateTemporaryPassword(10) : password;
+      const passwordHash = hashPassword(effectivePassword);
       const finalOrgId = role === 'super_admin' ? null : organizationId;
 
-      const userId = await withTransaction(async (tx) => {
-        const loginUserId = role === 'student' && finalOrgId ? await generateUniqueStudentLoginUserId(finalOrgId, tx) : null;
+      const created = await withTransaction(async (tx) => {
+        const loginUserId = isAutoCredRole && finalOrgId ? await generateUniqueLoginUserId(finalOrgId, tx) : null;
         const result = await execSql(
           `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified)
            VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
@@ -1243,14 +1258,17 @@ export function registerRoutes(app: Express): void {
         const createdUserId = result.lastInsertRowid;
         await setUserRole(createdUserId, role, tx);
 
+        let employeeCode = '';
+        let studentCode = '';
         if (role === 'teacher' && finalOrgId) {
+          employeeCode = `TCH-${createdUserId}`;
           await execSql(
             `INSERT INTO teacher_profiles (user_id, organization_id, employee_code, mobile) VALUES (?, ?, ?, ?)`,
-            [createdUserId, finalOrgId, `TCH-${createdUserId}`, mobile],
+            [createdUserId, finalOrgId, employeeCode, mobile],
             tx
           );
         } else if (role === 'student' && finalOrgId) {
-          const studentCode = await generateUniqueStudentCode(finalOrgId, tx);
+          studentCode = await generateUniqueStudentCode(finalOrgId, tx);
           await execSql(
             `INSERT INTO student_profiles (user_id, organization_id, student_code, guardian_phone) VALUES (?, ?, ?, ?)`,
             [createdUserId, finalOrgId, studentCode, mobile],
@@ -1258,8 +1276,11 @@ export function registerRoutes(app: Express): void {
           );
         }
 
-        return createdUserId;
+        return { createdUserId, loginUserId: loginUserId || '', employeeCode, studentCode };
       });
+
+      const userId = created.createdUserId;
+      const orgRow = finalOrgId ? await queryOne<{ name: string }>('SELECT name FROM organizations WHERE id = ?', [finalOrgId]) : null;
 
       await logAuditEvent({
         organizationId: finalOrgId,
@@ -1268,7 +1289,7 @@ export function registerRoutes(app: Express): void {
         module: 'Users',
         entityType: role,
         entityId: userId,
-        entityLabel: `${fullName} (${email || 'Student Login ID'})`,
+        entityLabel: `${fullName} (${email || created.loginUserId || 'Login ID'})`,
         fieldName: 'account',
         previousValue: '',
         newValue: `${role}:${status}`,
@@ -1276,7 +1297,24 @@ export function registerRoutes(app: Express): void {
         ipAddress: getClientIp(req),
       });
 
-      res.status(201).json({ user: await loadUserById(userId), message: 'User created successfully.' });
+      res.status(201).json({
+        user: await loadUserById(userId),
+        ...(isAutoCredRole
+          ? {
+              generatedCredentials: {
+                loginUserId: created.loginUserId,
+                temporaryPassword: effectivePassword,
+                employeeCode: created.employeeCode,
+                studentCode: created.studentCode,
+                role,
+                email: email || '',
+                fullName,
+                organizationName: orgRow?.name || '',
+              },
+            }
+          : {}),
+        message: isAutoCredRole ? 'User created and login credentials generated.' : 'User created successfully.',
+      });
     } catch (err) {
       console.error('Create user failed:', err);
       res.status(500).json({ error: 'Failed to create user.' });
@@ -2986,6 +3024,7 @@ export function registerRoutes(app: Express): void {
   // Mount modular PRD v4.0 domain routes
   registerAcademicRoutes(app);
   registerAnnouncementRoutes(app);
+  registerAttendanceRoutes(app);
   registerBulkRoutes(app);
   registerExamRoutes(app);
   registerFinanceRoutes(app);

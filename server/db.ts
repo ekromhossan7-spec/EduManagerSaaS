@@ -4,11 +4,17 @@ import path from 'node:path';
 import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
 import { setPersistedEncryptionSeed } from './auth.ts';
 
-const tursoUrl = (process.env.TURSO_DATABASE_URL || '')
+const rawTursoUrl = (process.env.TURSO_DATABASE_URL || '')
   .trim()
   .replace(/^TURSO_DATABASE_URL\s*=\s*/i, '')
   .replace(/^["']|["']$/g, '')
   .trim();
+
+const tursoUrl = rawTursoUrl
+  .replace(/^wss:\/\//i, 'https://')
+  .replace(/^ws:\/\//i, 'http://')
+  .replace(/^(?!https?:\/\/|libsql:\/\/|file:)([a-z0-9-]+\.turso\.io(?:\/.*)?)$/i, 'https://$1');
+
 const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '')
   .trim()
   .replace(/^TURSO_AUTH_TOKEN\s*=\s*/i, '')
@@ -37,6 +43,27 @@ export const db: Client = createClient({
   url: dbUrl,
   authToken: tursoAuthToken || undefined,
 });
+
+function isTransientTursoGatewayError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /HTTP status (502|503|504)|ECONNRESET|ETIMEDOUT|fetch failed/i.test(msg);
+}
+
+async function withTursoStartupRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (!isRemoteTurso || !isTransientTursoGatewayError(err) || i === attempts - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350 * (i + 1)));
+    }
+  }
+  throw lastError;
+}
 
 export interface SqlExecutor {
   execute: (stmt: { sql: string; args?: InArgs } | string) => Promise<{
@@ -224,7 +251,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v12_2026_12_05b';
+const SCHEMA_VERSION = 'v13_2026_12_05';
 
 async function loadOrCreatePersistedCipherKey(): Promise<void> {
   if ((process.env.SESSION_SECRET || process.env.TURSO_AUTH_TOKEN || '').trim()) return;
@@ -263,21 +290,42 @@ export async function initializeDatabase(): Promise<void> {
       );
     }
 
-    await db.execute('PRAGMA foreign_keys = ON');
+    if (isRemoteTurso) {
+      let parsedHost = '';
+      try {
+        parsedHost = new URL(tursoUrl.replace(/^libsql:\/\//i, 'https://')).hostname.toLowerCase();
+      } catch {
+        throw new Error(
+          'Invalid TURSO_DATABASE_URL format. Expected libsql://<db>-<org>.turso.io (run "turso db show <db> --url").'
+        );
+      }
+      if (!parsedHost || parsedHost === 'turso.tech' || parsedHost === 'app.turso.tech' || parsedHost === 'api.turso.tech') {
+        throw new Error(
+          'Invalid TURSO_DATABASE_URL: use your database URL (libsql://<db>-<org>.turso.io), not app.turso.tech or api.turso.tech.'
+        );
+      }
+    }
+
+    await withTursoStartupRetry(() => db.execute('PRAGMA foreign_keys = ON'));
     if (!isRemoteTurso) {
       await db.execute('PRAGMA journal_mode = WAL');
     }
 
     // Fast path for warm/cold serverless starts once schema is already initialized
     try {
-      const ver = await queryOne<{ value: string }>(
-        "SELECT value FROM system_meta WHERE key = 'schema_version'"
+      const ver = await withTursoStartupRetry(() =>
+        queryOne<{ value: string }>(
+          "SELECT value FROM system_meta WHERE key = 'schema_version'"
+        )
       );
       if (ver?.value === SCHEMA_VERSION) {
         await loadOrCreatePersistedCipherKey();
         return;
       }
-    } catch {
+    } catch (err) {
+      if (isRemoteTurso && isTransientTursoGatewayError(err)) {
+        throw err;
+      }
       // system_meta does not exist yet on first initialization
     }
 
@@ -516,6 +564,21 @@ export async function initializeDatabase(): Promise<void> {
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'promoted', 'repeated', 'completed', 'transferred', 'withdrawn', 'graduated')),
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (organization_id, student_user_id, session_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS student_attendance (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        session_id INTEGER NOT NULL REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        section_id INTEGER REFERENCES sections(id) ON DELETE SET NULL,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        attendance_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'absent' CHECK (status IN ('present', 'absent')),
+        marked_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, session_id, class_id, student_user_id, attendance_date)
       );
 
       CREATE TABLE IF NOT EXISTS guardian_links (
@@ -1330,6 +1393,8 @@ export async function initializeDatabase(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_student_profiles_class_id ON student_profiles(class_id);
       CREATE INDEX IF NOT EXISTS idx_student_profiles_code ON student_profiles(student_code);
       CREATE INDEX IF NOT EXISTS idx_enrollments_org_session ON student_enrollments(organization_id, session_id);
+      CREATE INDEX IF NOT EXISTS idx_attendance_org_session_class_date ON student_attendance(organization_id, session_id, class_id, attendance_date);
+      CREATE INDEX IF NOT EXISTS idx_attendance_org_student_date ON student_attendance(organization_id, student_user_id, attendance_date);
       CREATE INDEX IF NOT EXISTS idx_exams_org_session ON examinations(organization_id, session_id);
       CREATE INDEX IF NOT EXISTS idx_marks_exam_subj ON marks(examination_id, subject_id);
       CREATE INDEX IF NOT EXISTS idx_results_exam_student ON results(examination_id, student_user_id);

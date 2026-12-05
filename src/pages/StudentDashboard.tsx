@@ -5,6 +5,7 @@ import {
   Bell,
   BookOpen,
   Building2,
+  CalendarCheck2,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -21,6 +22,7 @@ import { AcademicHistoryTimelineView } from '../components/academic/AcademicHist
 import { AssignmentsModule } from '../components/institution/AssignmentsModule.tsx';
 import { FinanceModule } from '../components/institution/FinanceModule.tsx';
 import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
+import { StudentAttendanceView } from '../components/institution/StudentAttendanceView.tsx';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
 import { Modal } from '../components/ui/Modal.tsx';
 import { StatusText } from '../components/ui/StatusText.tsx';
@@ -149,6 +151,7 @@ export function StudentDashboard() {
 
   const navItems: NavItem[] = [
     { id: 'overview', label: t('nav.studentOverview', 'Student Overview'), icon: LayoutDashboard },
+    { id: 'attendance', label: t('nav.studentAttendance', 'Attendance'), icon: CalendarCheck2 },
     { id: 'marksheet', label: t('nav.studentMarksheet', 'My Results / Marksheet'), icon: FileSpreadsheet },
     { id: 'academic-history', label: t('nav.academicHistory', 'Academic History'), icon: History },
     { id: 'online-exams', label: t('nav.studentOnlineExams', 'Online Exams'), icon: Globe },
@@ -312,6 +315,8 @@ export function StudentDashboard() {
     >
       {activeTab === 'profile' ? (
         <ProfilePage />
+      ) : activeTab === 'attendance' ? (
+        <StudentAttendanceView />
       ) : activeTab === 'assignments' ? (
         <AssignmentsModule />
       ) : activeTab === 'fees' ? (

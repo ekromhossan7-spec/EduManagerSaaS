@@ -4,12 +4,16 @@ import {
   ArrowLeft,
   Building2,
   Calendar,
+  CalendarCheck2,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   CreditCard,
   Download,
   Edit3,
   Eye,
+  EyeOff,
   GraduationCap,
   Image as ImageIcon,
   KeyRound,
@@ -32,6 +36,8 @@ import {
 } from 'lucide-react';
 import { PlatformAnnouncementsManager } from '../components/customization/PlatformAnnouncementsManager.tsx';
 import { UiCustomizationSettings } from '../components/customization/UiCustomizationSettings.tsx';
+import { AttendanceOverviewDashboard } from '../components/institution/AttendanceOverviewDashboard.tsx';
+import { StudentAttendanceReportView } from '../components/institution/StudentAttendanceReportView.tsx';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout.tsx';
 import { BulkImportModal, CsvExportButton } from '../components/ui/BulkCsvTools.tsx';
 import { DataTable, type ColumnDef } from '../components/ui/DataTable.tsx';
@@ -85,10 +91,32 @@ function getAuditPresetRange(preset: 'today' | 'yesterday' | 'week' | 'month'): 
   return { specificDate: '', dateFrom: toIsoDate(monthStart), dateTo: today };
 }
 
+function createReadablePassword(length = 10): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = `${upper}${lower}${digits}`;
+  const randomIdx = (max: number) => {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    return buf[0] % max;
+  };
+  const chars = [upper[randomIdx(upper.length)], lower[randomIdx(lower.length)], digits[randomIdx(digits.length)]];
+  while (chars.length < Math.max(8, length)) {
+    chars.push(all[randomIdx(all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomIdx(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
 const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard },
   { id: 'organizations', label: 'Institutions', icon: Building2 },
   { id: 'users', label: 'Platform Users & Roles', icon: Users },
+  { id: 'attendance', label: 'Attendance', icon: CalendarCheck2 },
   { id: 'subscriptions', label: 'Subscriptions & Plans', icon: CreditCard },
   { id: 'announcements', label: 'Institution Notes & Announcements', icon: Megaphone },
   { id: 'ui-customization', label: 'UI Customization', icon: Palette },
@@ -203,6 +231,18 @@ export function SuperAdminDashboard() {
     organizationId: '',
     status: 'active' as 'active' | 'inactive',
   });
+  const [showCreatePassword, setShowCreatePassword] = useState(true);
+  const [generatedCredentials, setGeneratedCredentials] = useState<{
+    loginUserId: string;
+    temporaryPassword: string;
+    employeeCode?: string;
+    studentCode?: string;
+    role?: string;
+    email?: string;
+    fullName: string;
+    organizationName?: string;
+  } | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
   const [resetPasswordTarget, setResetPasswordTarget] = useState<PlatformUserRecord | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
   const [deleteUserTarget, setDeleteUserTarget] = useState<PlatformUserRecord | null>(null);
@@ -697,7 +737,19 @@ export function SuperAdminDashboard() {
         });
         addToast('success', 'User updated', `${userForm.fullName} updated.`);
       } else {
-        await apiFetch('/api/super-admin/users', {
+        const res = await apiFetch<{
+          user?: PlatformUserRecord;
+          generatedCredentials?: {
+            loginUserId: string;
+            temporaryPassword: string;
+            employeeCode?: string;
+            studentCode?: string;
+            role?: string;
+            email?: string;
+            fullName: string;
+            organizationName?: string;
+          };
+        }>('/api/super-admin/users', {
           method: 'POST',
           body: JSON.stringify({
             fullName: userForm.fullName,
@@ -710,6 +762,10 @@ export function SuperAdminDashboard() {
           }),
         });
         addToast('success', 'User created', `${userForm.fullName} added.`);
+        if (res.generatedCredentials) {
+          setCopiedCreds(false);
+          setGeneratedCredentials(res.generatedCredentials);
+        }
       }
       setUserModalOpen(false);
       await loadAll();
@@ -2606,6 +2662,19 @@ export function SuperAdminDashboard() {
         </div>
       ) : activeTab === 'announcements' ? (
         <PlatformAnnouncementsManager organizations={organizations} />
+      ) : activeTab === 'attendance' ? (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+              Student Attendance Overview &amp; Reports
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Monitor class-level attendance summaries across institutions or search any student by name or Student ID.
+            </p>
+          </div>
+          <AttendanceOverviewDashboard mode="super_admin" />
+          <StudentAttendanceReportView mode="super_admin" organizations={organizations} />
+        </div>
       ) : activeTab === 'ui-customization' ? (
         <UiCustomizationSettings mode="super_admin" organizations={organizations} />
       ) : activeTab === 'activity' ? (
@@ -3410,11 +3479,13 @@ export function SuperAdminDashboard() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {userForm.role === 'student' ? 'Email Address (Optional for Students)' : 'Email Address'}
+                {['student', 'teacher', 'accountant', 'academic_admin', 'org_admin'].includes(userForm.role)
+                  ? 'Email Address (Optional)'
+                  : 'Email Address'}
               </label>
               <input
                 type="email"
-                required={userForm.role !== 'student'}
+                required={!['student', 'teacher', 'accountant', 'academic_admin', 'org_admin'].includes(userForm.role)}
                 value={userForm.email}
                 onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
@@ -3433,15 +3504,49 @@ export function SuperAdminDashboard() {
           </div>
           {!editingUser && (
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Password (min 8 chars)</label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={userForm.password}
-                onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  {['student', 'teacher', 'accountant', 'academic_admin', 'org_admin'].includes(userForm.role)
+                    ? 'Password (Auto-generated if left blank, min 8 chars)'
+                    : 'Password (min 8 chars)'}
+                </label>
+                {['student', 'teacher', 'accountant', 'academic_admin', 'org_admin'].includes(userForm.role) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserForm((prev) => ({ ...prev, password: createReadablePassword(10) }));
+                      setShowCreatePassword(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-900 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Generate Password</span>
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <input
+                  type={showCreatePassword ? 'text' : 'password'}
+                  required={!['student', 'teacher', 'accountant', 'academic_admin', 'org_admin'].includes(userForm.role)}
+                  minLength={8}
+                  value={userForm.password}
+                  onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                  placeholder={
+                    ['student', 'teacher', 'accountant', 'academic_admin', 'org_admin'].includes(userForm.role)
+                      ? 'Auto-generated if blank'
+                      : 'Min 8 chars'
+                  }
+                  className="w-full pl-3 pr-9 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCreatePassword((p) => !p)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
+                >
+                  {showCreatePassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -3449,7 +3554,15 @@ export function SuperAdminDashboard() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Role</label>
               <select
                 value={userForm.role || 'student'}
-                onChange={(e) => setUserForm({ ...userForm, role: e.target.value as RoleName })}
+                onChange={(e) => {
+                  const nextRole = e.target.value as RoleName;
+                  const isAuto = ['student', 'teacher', 'accountant', 'academic_admin', 'org_admin'].includes(nextRole);
+                  setUserForm((prev) => ({
+                    ...prev,
+                    role: nextRole,
+                    password: !editingUser && isAuto && !prev.password ? createReadablePassword(10) : prev.password,
+                  }));
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
                 {roles.map((r) => (
@@ -4045,6 +4158,73 @@ export function SuperAdminDashboard() {
         }
         footerNote="EduManage SaaS — Multi-Tenant Governance Report"
       />
+
+      <Modal
+        open={Boolean(generatedCredentials)}
+        onClose={() => setGeneratedCredentials(null)}
+        title="Generated Account Login Credentials"
+        maxWidth="md"
+      >
+        {generatedCredentials && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600">
+              Unique User ID and Password generated for <strong>{generatedCredentials.fullName}</strong>. Copy and share these details securely.
+            </p>
+            <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-md p-4">
+              <div>
+                <span className="text-[11px] text-slate-500 block">Institution</span>
+                <span className="font-semibold text-slate-900">{generatedCredentials.organizationName || 'Assigned'}</span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-500 block">Role</span>
+                <span className="font-semibold text-slate-900 capitalize">
+                  {(generatedCredentials.role || '').replace(/_/g, ' ')}
+                </span>
+              </div>
+              <div className="col-span-2 pt-2 border-t border-slate-200">
+                <span className="text-[11px] text-slate-500 block">Login User ID</span>
+                <span className="text-base font-mono font-bold text-blue-700">{generatedCredentials.loginUserId}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[11px] text-slate-500 block">Generated Password</span>
+                <span className="text-base font-mono font-bold text-slate-900">{generatedCredentials.temporaryPassword}</span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = [
+                    `${generatedCredentials.organizationName || 'EduManage'} — Login Credentials`,
+                    `Name: ${generatedCredentials.fullName}`,
+                    `Role: ${(generatedCredentials.role || '').replace(/_/g, ' ')}`,
+                    `User ID: ${generatedCredentials.loginUserId}`,
+                    `Password: ${generatedCredentials.temporaryPassword}`,
+                  ].join('\n');
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    setCopiedCreds(true);
+                    addToast('success', 'Credentials copied to clipboard');
+                  } catch {
+                    addToast('error', 'Clipboard unavailable');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+              >
+                {copiedCreds ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedCreds ? 'Copied' : 'Copy Credentials'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGeneratedCredentials(null)}
+                className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </DashboardLayout>
   );
 }

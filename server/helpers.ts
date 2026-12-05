@@ -269,7 +269,7 @@ export async function generateUniqueStudentCode(orgId: number, executor?: SqlExe
   return candidate;
 }
 
-export async function generateUniqueStudentLoginUserId(orgId: number, executor?: SqlExecutor): Promise<string> {
+export async function generateUniqueLoginUserId(orgId: number, executor?: SqlExecutor): Promise<string> {
   const orgRow = await queryOne<{ numeric_code: string | null }>(
     'SELECT numeric_code FROM organizations WHERE id = ?',
     [orgId],
@@ -312,7 +312,11 @@ export async function generateUniqueStudentLoginUserId(orgId: number, executor?:
     }
     serial++;
   }
-  throw new Error('Exhausted student Login User ID range for institution.');
+  throw new Error('Exhausted Login User ID range for institution.');
+}
+
+export async function generateUniqueStudentLoginUserId(orgId: number, executor?: SqlExecutor): Promise<string> {
+  return generateUniqueLoginUserId(orgId, executor);
 }
 
 export function generateTemporaryPassword(length = 10): string {

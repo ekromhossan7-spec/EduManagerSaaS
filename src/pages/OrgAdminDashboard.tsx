@@ -5,6 +5,7 @@ import {
   Banknote,
   BookOpen,
   Calendar,
+  CalendarCheck2,
   ClipboardEdit,
   ClipboardList,
   CreditCard,
@@ -27,6 +28,7 @@ import {
 import { UiCustomizationSettings } from '../components/customization/UiCustomizationSettings.tsx';
 import { AcademicManagement, type AcademicSection } from '../components/institution/AcademicManagement.tsx';
 import { AssignmentsModule } from '../components/institution/AssignmentsModule.tsx';
+import { AttendanceModule } from '../components/institution/AttendanceModule.tsx';
 import { ExaminationModule } from '../components/institution/ExaminationModule.tsx';
 import { FinanceModule, type FinanceTabId } from '../components/institution/FinanceModule.tsx';
 import { GovernanceModule } from '../components/institution/GovernanceModule.tsx';
@@ -153,6 +155,7 @@ export function OrgAdminDashboard() {
         { id: 'sections', label: t('nav.sectionManagement', 'Section Management'), icon: LayoutGrid, section: 'Academics' },
         { id: 'subjects', label: t('nav.subjectManagement', 'Subject Management'), icon: BookOpen, section: 'Academics' },
         { id: 'teacher-assignments', label: t('nav.teacherAssignment', 'Teacher Assignment'), icon: UserCheck, section: 'Academics' },
+        { id: 'attendance', label: t('nav.attendance', 'Attendance'), icon: CalendarCheck2, section: 'Academics' },
         {
           id: 'exam-grading-group',
           label: t('nav.examGrading', 'Examination & Grading'),
@@ -293,6 +296,8 @@ export function OrgAdminDashboard() {
         <AcademicManagement section={activeTab as AcademicSection} />
       ) : !isAccountant && EXAM_TAB_TO_VIEW[activeTab] ? (
         <ExaminationModule initialView={EXAM_TAB_TO_VIEW[activeTab]} />
+      ) : !isAccountant && activeTab === 'attendance' ? (
+        <AttendanceModule />
       ) : !isAccountant && activeTab === 'assignments' ? (
         <AssignmentsModule />
       ) : isAdmin && activeTab === 'finance' ? (
