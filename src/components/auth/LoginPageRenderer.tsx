@@ -429,16 +429,23 @@ export function LoginPageRenderer({
 
           <div>
             <label className="block text-xs font-medium mb-1" style={{ color: c.labelColor }}>
-              {config.emailLabel || 'Email Address'}
+              {config.emailLabel === 'Email Address'
+                ? 'Email Address or Student User ID'
+                : config.emailLabel || 'Email Address or Student User ID'}
             </label>
             <input
-              type="email"
+              type="text"
+              autoComplete="username"
               required={!isPreview}
               value={emailValue}
               onChange={(e) =>
                 isPreview ? setPreviewEmail(e.target.value) : onLoginEmailChange?.(e.target.value)
               }
-              placeholder={config.emailPlaceholder || 'name@institution.edu'}
+              placeholder={
+                config.emailPlaceholder === 'name@institution.edu'
+                  ? 'name@institution.edu or Student User ID'
+                  : config.emailPlaceholder || 'name@institution.edu or Student User ID'
+              }
               style={{
                 backgroundColor: c.inputBgColor,
                 borderColor: c.inputBorderColor,

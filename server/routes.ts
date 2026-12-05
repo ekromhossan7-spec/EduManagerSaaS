@@ -10,6 +10,7 @@ import {
   getEnvSuperAdminConfig,
   hashPassword,
   hashSessionToken,
+  hasRole,
   hasSuperAdminInDb,
   loadUserById,
   logActivity,
@@ -25,12 +26,17 @@ import {
 } from './auth.ts';
 import {
   addDaysToIsoDate,
+  addUserRole,
   generateOrgCode,
+  generateUniqueNumericOrgCode,
+  generateUniqueStudentCode,
+  generateUniqueStudentLoginUserId,
   getCurrentSubscriptionForOrg,
   getInstitutionSettings,
   getTodayIsoDate,
   isValidEmail,
   isValidIsoDate,
+  removeUserRoles,
   sanitizeHexColor,
   sanitizeLogoUrl,
   sanitizeStudentRecordForRole,
@@ -140,26 +146,31 @@ export function registerRoutes(app: Express): void {
 
   app.post('/api/auth/login', async (req: Request, res: Response) => {
     try {
-      const email = sanitizeText(req.body?.email, 160).toLowerCase();
+      const rawIdentifier = sanitizeText(req.body?.identifier ?? req.body?.email, 160);
+      const isNumericId = /^\d{8,10}$/.test(rawIdentifier);
+      const email = rawIdentifier.toLowerCase();
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       const remember = Boolean(req.body?.remember);
 
-      if (!isValidEmail(email) || !password) {
-        res.status(400).json({ error: 'Email and password are required.' });
+      if ((!isNumericId && !isValidEmail(email)) || !password) {
+        res.status(400).json({ error: 'Valid email or Student User ID and password are required.' });
         return;
       }
 
       const envAdmin = getEnvSuperAdminConfig();
-      if (envAdmin && email === envAdmin.email) {
+      if (!isNumericId && envAdmin && email === envAdmin.email) {
         const envPassBuf = Buffer.from(envAdmin.password);
         const reqPassBuf = Buffer.from(password);
         const matches = envPassBuf.length === reqPassBuf.length && crypto.timingSafeEqual(envPassBuf, reqPassBuf);
         if (!matches) {
-          res.status(401).json({ error: 'Invalid email or password.' });
+          res.status(401).json({ error: 'Invalid credentials.' });
           return;
         }
 
-        let existingAdmin = await queryOne<{ id: number }>('SELECT id FROM users WHERE email = ?', [envAdmin.email]);
+        let existingAdmin = await queryOne<{ id: number }>(
+          'SELECT id FROM users WHERE email = ? AND COALESCE(is_deleted, 0) = 0',
+          [envAdmin.email]
+        );
         if (!existingAdmin) {
           const info = await execSql(
             `INSERT INTO users (organization_id, full_name, email, password_hash, status, email_verified)
@@ -185,10 +196,15 @@ export function registerRoutes(app: Express): void {
         password_hash: string;
         status: string;
         organization_id: number | null;
-      }>('SELECT id, password_hash, status, organization_id FROM users WHERE email = ?', [email]);
+      }>(
+        isNumericId
+          ? 'SELECT id, password_hash, status, organization_id FROM users WHERE login_user_id = ? AND COALESCE(is_deleted, 0) = 0'
+          : 'SELECT id, password_hash, status, organization_id FROM users WHERE email = ? AND COALESCE(is_deleted, 0) = 0',
+        [isNumericId ? rawIdentifier : email]
+      );
 
       if (!userRow || !verifyPassword(password, userRow.password_hash)) {
-        res.status(401).json({ error: 'Invalid email or password.' });
+        res.status(401).json({ error: 'Invalid credentials.' });
         return;
       }
 
@@ -200,6 +216,11 @@ export function registerRoutes(app: Express): void {
       const fullUser = await loadUserById(Number(userRow.id));
       if (!fullUser) {
         res.status(401).json({ error: 'Account unavailable.' });
+        return;
+      }
+
+      if (fullUser.roles.length === 0) {
+        res.status(403).json({ error: 'No active role is assigned to your account. Please contact your administrator.' });
         return;
       }
 
@@ -250,13 +271,13 @@ export function registerRoutes(app: Express): void {
       const user = req.user!;
       let roleProfile: Record<string, unknown> | undefined = undefined;
 
-      if (user.primaryRole === 'teacher') {
+      if (hasRole(user, 'teacher')) {
         roleProfile = await queryOne(
           `SELECT employee_code, designation, department, qualification, mobile, hire_date
            FROM teacher_profiles WHERE user_id = ?`,
           [user.id]
         );
-      } else if (user.primaryRole === 'student') {
+      } else if (hasRole(user, 'student')) {
         roleProfile = await queryOne(
           `SELECT sp.student_code, sp.admission_number, sp.roll_number, sp.enrollment_date,
                   sp.guardian_name, sp.guardian_phone, sp.date_of_birth, sp.gender, sp.blood_group,
@@ -508,7 +529,7 @@ export function registerRoutes(app: Express): void {
           queryOne<{ count: number }>('SELECT COUNT(*) as count FROM organizations'),
           queryOne<{ count: number }>("SELECT COUNT(*) as count FROM organizations WHERE status = 'active'"),
           queryOne<{ count: number }>("SELECT COUNT(*) as count FROM organizations WHERE approval_status = 'pending'"),
-          queryOne<{ count: number }>('SELECT COUNT(*) as count FROM users'),
+          queryOne<{ count: number }>('SELECT COUNT(*) as count FROM users WHERE COALESCE(is_deleted, 0) = 0'),
           queryOne<{ count: number }>(
             "SELECT COUNT(*) as count FROM subscriptions WHERE is_current = 1 AND status IN ('active', 'trial')"
           ),
@@ -517,8 +538,8 @@ export function registerRoutes(app: Express): void {
           ),
           queryAll(
             `SELECT
-               o.id, o.name, o.code, o.email, o.institution_type, o.approval_status, o.status, o.created_at,
-               (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) as user_count,
+               o.id, o.name, o.code, o.numeric_code, o.email, o.institution_type, o.approval_status, o.status, o.created_at,
+               (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id AND COALESCE(u.is_deleted, 0) = 0) as user_count,
                s.status as subscription_status,
                s.expiry_date as subscription_expiry,
                p.name as plan_name
@@ -611,7 +632,7 @@ export function registerRoutes(app: Express): void {
            JOIN user_roles ur ON ur.user_id = u.id
            JOIN roles r ON r.id = ur.role_id AND r.name = 'student'
            LEFT JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
-         ) ON u.organization_id = o.id${dateJoinClause}
+         ) ON u.organization_id = o.id AND COALESCE(u.is_deleted, 0) = 0${dateJoinClause}
          ${orgWhere}
          GROUP BY o.id, o.name, o.code, o.institution_type, o.status
          ORDER BY total_students DESC, o.id DESC`,
@@ -690,8 +711,8 @@ export function registerRoutes(app: Express): void {
 
       const rows = await queryAll(
         `SELECT
-           o.id, o.name, o.code, o.email, o.phone, o.address, o.institution_type, o.logo_url, o.brand_color, o.website, o.approval_status, o.status, o.created_at, o.updated_at,
-           (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) as user_count,
+           o.id, o.name, o.code, o.numeric_code, o.email, o.phone, o.address, o.institution_type, o.logo_url, o.brand_color, o.website, o.approval_status, o.status, o.created_at, o.updated_at,
+           (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id AND COALESCE(u.is_deleted, 0) = 0) as user_count,
            s.id as subscription_id,
            s.plan_id,
            s.status as subscription_status,
@@ -736,12 +757,12 @@ export function registerRoutes(app: Express): void {
            FROM users u
            JOIN user_roles ur ON ur.user_id = u.id
            JOIN roles r ON r.id = ur.role_id
-           WHERE u.organization_id = ? AND r.name IN ('org_owner', 'org_admin', 'academic_admin', 'accountant')
+           WHERE u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0 AND r.name IN ('org_owner', 'org_admin', 'academic_admin', 'accountant')
            ORDER BY u.id DESC`,
           [orgId]
         ),
         queryOne<{ total_users: number }>(
-          'SELECT COUNT(*) as total_users FROM users WHERE organization_id = ?',
+          'SELECT COUNT(*) as total_users FROM users WHERE organization_id = ? AND COALESCE(is_deleted, 0) = 0',
           [orgId]
         ),
       ]);
@@ -825,10 +846,11 @@ export function registerRoutes(app: Express): void {
       const currentYear = new Date().getFullYear();
 
       const orgId = await withTransaction(async (tx) => {
+        const numericCode = await generateUniqueNumericOrgCode(tx);
         const result = await execSql(
-          `INSERT INTO organizations (name, code, email, phone, address, institution_type, logo_url, brand_color, website, approval_status, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?)`,
-          [name, code, email, phone, address, institutionType, logoUrl, brandColor, website, status],
+          `INSERT INTO organizations (name, code, numeric_code, email, phone, address, institution_type, logo_url, brand_color, website, approval_status, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?)`,
+          [name, code, numericCode, email, phone, address, institutionType, logoUrl, brandColor, website, status],
           tx
         );
         const createdOrgId = result.lastInsertRowid;
@@ -1066,18 +1088,23 @@ export function registerRoutes(app: Express): void {
       const platformOnly = req.query.platformOnly === '1' || req.query.platformOnly === 'true';
       const status = sanitizeText(req.query.status, 20);
 
-      let whereClause = 'WHERE 1=1';
+      let whereClause = 'WHERE COALESCE(u.is_deleted, 0) = 0';
       const params: Array<string | number> = [];
 
       if (search) {
         whereClause +=
-          ' AND (LOWER(u.full_name) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(COALESCE(NULLIF(u.mobile, \'\'), tp.mobile, sp.guardian_phone, \'\')) LIKE ?)';
+          " AND (LOWER(u.full_name) LIKE ? OR LOWER(COALESCE(u.email, '')) LIKE ? OR LOWER(COALESCE(u.login_user_id, '')) LIKE ? OR LOWER(COALESCE(NULLIF(u.mobile, ''), tp.mobile, sp.guardian_phone, '')) LIKE ?)";
         const like = `%${search}%`;
-        params.push(like, like, like);
+        params.push(like, like, like, like);
       }
       if (role) {
-        whereClause += ' AND r.name = ?';
-        params.push(role);
+        if (role === 'unassigned') {
+          whereClause += ' AND NOT EXISTS (SELECT 1 FROM user_roles ur2 WHERE ur2.user_id = u.id)';
+        } else {
+          whereClause +=
+            ' AND EXISTS (SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id WHERE ur2.user_id = u.id AND r2.name = ?)';
+          params.push(role);
+        }
       }
       if (platformOnly) {
         whereClause += ' AND u.organization_id IS NULL';
@@ -1090,22 +1117,66 @@ export function registerRoutes(app: Express): void {
         params.push(status);
       }
 
-      const users = await queryAll(
+      const rawUsers = await queryAll<{
+        id: number;
+        full_name: string;
+        email: string;
+        login_user_id: string;
+        status: string;
+        organization_id: number | null;
+        email_verified: number;
+        created_at: string;
+        last_login_at: string | null;
+        organization_name: string | null;
+        organization_code: string | null;
+        mobile: string;
+      }>(
         `SELECT
-           u.id, u.full_name, u.email, u.status, u.organization_id, u.email_verified, u.created_at, u.last_login_at,
+           u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id,
+           u.status, u.organization_id, u.email_verified, u.created_at, u.last_login_at,
            o.name as organization_name, o.code as organization_code,
-           r.name as role, r.display_name as role_display,
            COALESCE(NULLIF(u.mobile, ''), NULLIF(tp.mobile, ''), NULLIF(sp.guardian_phone, ''), '') as mobile
          FROM users u
          LEFT JOIN organizations o ON o.id = u.organization_id
-         LEFT JOIN user_roles ur ON ur.user_id = u.id
-         LEFT JOIN roles r ON r.id = ur.role_id
          LEFT JOIN teacher_profiles tp ON tp.user_id = u.id
          LEFT JOIN student_profiles sp ON sp.user_id = u.id
          ${whereClause}
          ORDER BY u.id DESC`,
         params
       );
+
+      const userIds = rawUsers.map((u) => Number(u.id));
+      const rolesByUser = new Map<number, { roles: RoleName[]; displays: string[] }>();
+
+      if (userIds.length > 0) {
+        const pl = userIds.map(() => '?').join(',');
+        const roleRows = await queryAll<{ user_id: number; name: RoleName; display_name: string }>(
+          `SELECT ur.user_id, r.name, r.display_name
+           FROM user_roles ur
+           JOIN roles r ON r.id = ur.role_id
+           WHERE ur.user_id IN (${pl})`,
+          userIds
+        );
+        for (const rr of roleRows) {
+          const uid = Number(rr.user_id);
+          if (!rolesByUser.has(uid)) rolesByUser.set(uid, { roles: [], displays: [] });
+          const bucket = rolesByUser.get(uid)!;
+          bucket.roles.push(rr.name);
+          bucket.displays.push(rr.display_name);
+        }
+      }
+
+      const users = rawUsers.map((u) => {
+        const bucket = rolesByUser.get(Number(u.id)) || { roles: [], displays: [] };
+        const primary = ALL_ROLES.find((r) => bucket.roles.includes(r)) || 'unassigned';
+        return {
+          ...u,
+          role: primary,
+          role_display: bucket.displays.length > 0 ? bucket.displays.join(', ') : 'Unassigned',
+          roles: bucket.roles,
+          role_displays: bucket.displays,
+        };
+      });
 
       res.json({ users });
     } catch (err) {
@@ -1124,8 +1195,16 @@ export function registerRoutes(app: Express): void {
       const organizationId = req.body?.organizationId ? Number(req.body.organizationId) : null;
       const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
 
-      if (!fullName || fullName.length < 2 || !isValidEmail(email) || password.length < 8) {
-        res.status(400).json({ error: 'Valid name, email, and 8+ char password are required.' });
+      if (!fullName || fullName.length < 2 || password.length < 8) {
+        res.status(400).json({ error: 'Valid name and 8+ char password are required.' });
+        return;
+      }
+      if (role !== 'student' && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Valid email address is required.' });
+        return;
+      }
+      if (role === 'student' && email && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Please enter a valid email address or leave blank.' });
         return;
       }
       if (!ALL_ROLES.includes(role)) {
@@ -1137,20 +1216,23 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
-      const dup = await queryOne('SELECT id FROM users WHERE email = ?', [email]);
-      if (dup) {
-        res.status(409).json({ error: 'An account with this email already exists.' });
-        return;
+      if (email) {
+        const dup = await queryOne('SELECT id FROM users WHERE email = ? AND COALESCE(is_deleted, 0) = 0', [email]);
+        if (dup) {
+          res.status(409).json({ error: 'An account with this email already exists.' });
+          return;
+        }
       }
 
       const passwordHash = hashPassword(password);
       const finalOrgId = role === 'super_admin' ? null : organizationId;
 
       const userId = await withTransaction(async (tx) => {
+        const loginUserId = role === 'student' && finalOrgId ? await generateUniqueStudentLoginUserId(finalOrgId, tx) : null;
         const result = await execSql(
-          `INSERT INTO users (organization_id, full_name, email, mobile, password_hash, status, email_verified)
-           VALUES (?, ?, ?, ?, ?, ?, 1)`,
-          [finalOrgId, fullName, email, mobile, passwordHash, status],
+          `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+          [finalOrgId, fullName, email || null, loginUserId, mobile, passwordHash, status],
           tx
         );
         const createdUserId = result.lastInsertRowid;
@@ -1163,9 +1245,10 @@ export function registerRoutes(app: Express): void {
             tx
           );
         } else if (role === 'student' && finalOrgId) {
+          const studentCode = await generateUniqueStudentCode(finalOrgId, tx);
           await execSql(
             `INSERT INTO student_profiles (user_id, organization_id, student_code, guardian_phone) VALUES (?, ?, ?, ?)`,
-            [createdUserId, finalOrgId, `ST-${String(createdUserId).padStart(4, '0')}`, mobile],
+            [createdUserId, finalOrgId, studentCode, mobile],
             tx
           );
         }
@@ -1180,7 +1263,7 @@ export function registerRoutes(app: Express): void {
         module: 'Users',
         entityType: role,
         entityId: userId,
-        entityLabel: `${fullName} (${email})`,
+        entityLabel: `${fullName} (${email || 'Student Login ID'})`,
         fieldName: 'account',
         previousValue: '',
         newValue: `${role}:${status}`,
@@ -1209,7 +1292,8 @@ export function registerRoutes(app: Express): void {
       const existingMobileRow = await queryOne<{ mobile: string }>('SELECT mobile FROM users WHERE id = ?', [userId]);
       const currentMobile = existingMobileRow?.mobile || '';
       const mobile = req.body?.mobile !== undefined ? sanitizeText(req.body.mobile, 40) : currentMobile;
-      const role = (req.body?.role ? sanitizeText(req.body.role, 30) : current.primaryRole) as RoleName;
+      const fallbackRole = (current.roles[0] || 'student') as RoleName;
+      const role = (req.body?.role ? sanitizeText(req.body.role, 30) : (current.roles.length > 0 ? current.primaryRole : fallbackRole)) as RoleName;
       const status = req.body?.status === 'active' || req.body?.status === 'inactive' ? req.body.status : current.status;
       let organizationId: number | null =
         req.body?.organizationId !== undefined
@@ -1218,8 +1302,16 @@ export function registerRoutes(app: Express): void {
             : null
           : current.organizationId;
 
-      if (!fullName || !isValidEmail(email) || !ALL_ROLES.includes(role)) {
+      if (!fullName || !ALL_ROLES.includes(role)) {
         res.status(400).json({ error: 'Invalid user details or role.' });
+        return;
+      }
+      if (role !== 'student' && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Valid email address is required for this role.' });
+        return;
+      }
+      if (email && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Invalid email address.' });
         return;
       }
       if (role === 'super_admin') organizationId = null;
@@ -1233,10 +1325,12 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
-      const dup = await queryOne('SELECT id FROM users WHERE email = ? AND id != ?', [email, userId]);
-      if (dup) {
-        res.status(409).json({ error: 'Email already used by another user.' });
-        return;
+      if (email) {
+        const dup = await queryOne('SELECT id FROM users WHERE email = ? AND id != ? AND COALESCE(is_deleted, 0) = 0', [email, userId]);
+        if (dup) {
+          res.status(409).json({ error: 'Email already used by another user.' });
+          return;
+        }
       }
 
       const clientIp = getClientIp(req);
@@ -1259,7 +1353,7 @@ export function registerRoutes(app: Express): void {
             ipAddress: clientIp,
           }, tx);
         }
-        if (email !== current.email) {
+        if ((email || '') !== (current.email || '')) {
           await logAuditEvent({
             organizationId,
             actor: req.user!,
@@ -1269,8 +1363,8 @@ export function registerRoutes(app: Express): void {
             entityId: userId,
             entityLabel: fullName,
             fieldName: 'email',
-            previousValue: current.email,
-            newValue: email,
+            previousValue: current.email || '',
+            newValue: email || '',
             correlationId: corrId,
             ipAddress: clientIp,
           }, tx);
@@ -1326,7 +1420,7 @@ export function registerRoutes(app: Express): void {
 
         await execSql(
           `UPDATE users SET organization_id = ?, full_name = ?, email = ?, mobile = ?, status = ?, updated_at = datetime('now') WHERE id = ?`,
-          [organizationId, fullName, email, mobile, status, userId],
+          [organizationId, fullName, email || null, mobile, status, userId],
           tx
         );
         if (req.body?.mobile !== undefined && role === 'teacher') {
@@ -1403,13 +1497,13 @@ export function registerRoutes(app: Express): void {
         mobile: string;
         organization_id: number | null;
         status: string;
-        role: string | null;
+        prev_roles: string | null;
       }>(
-        `SELECT u.id, u.full_name, u.email, COALESCE(u.mobile, '') as mobile, u.organization_id, u.status, r.name as role
+        `SELECT u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.mobile, '') as mobile,
+                u.organization_id, u.status,
+                (SELECT GROUP_CONCAT(r2.name) FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id WHERE ur2.user_id = u.id) as prev_roles
          FROM users u
-         LEFT JOIN user_roles ur ON ur.user_id = u.id
-         LEFT JOIN roles r ON r.id = ur.role_id
-         WHERE u.id IN (${placeholders})`,
+         WHERE u.id IN (${placeholders}) AND COALESCE(u.is_deleted, 0) = 0`,
         userIds
       );
 
@@ -1465,10 +1559,11 @@ export function registerRoutes(app: Express): void {
           } else if (role === 'student' && targetOrgId) {
             const existingSp = await queryOne('SELECT id FROM student_profiles WHERE user_id = ?', [row.id], tx);
             if (!existingSp) {
+              const studentCode = await generateUniqueStudentCode(targetOrgId, tx);
               await execSql(
                 `INSERT INTO student_profiles (user_id, organization_id, student_code, guardian_phone)
                  VALUES (?, ?, ?, ?)`,
-                [row.id, targetOrgId, `ST-${String(row.id).padStart(4, '0')}`, row.mobile || ''],
+                [row.id, targetOrgId, studentCode, row.mobile || ''],
                 tx
               );
             } else {
@@ -1484,7 +1579,7 @@ export function registerRoutes(app: Express): void {
             await execSql('DELETE FROM sessions WHERE user_id = ?', [row.id], tx);
           }
 
-          if ((row.role || '') !== role) {
+          if ((row.prev_roles || '') !== role) {
             await logAuditEvent(
               {
                 organizationId: targetOrgId,
@@ -1493,9 +1588,9 @@ export function registerRoutes(app: Express): void {
                 module: 'Users',
                 entityType: 'User',
                 entityId: row.id,
-                entityLabel: `${row.full_name} (${row.email})`,
+                entityLabel: `${row.full_name} (${row.email || 'Student Login ID'})`,
                 fieldName: 'role',
-                previousValue: row.role || 'none',
+                previousValue: row.prev_roles || 'none',
                 newValue: role,
                 reason,
                 correlationId: corrId,
@@ -1514,7 +1609,7 @@ export function registerRoutes(app: Express): void {
                 module: 'Users',
                 entityType: 'User',
                 entityId: row.id,
-                entityLabel: `${row.full_name} (${row.email})`,
+                entityLabel: `${row.full_name} (${row.email || 'Student Login ID'})`,
                 fieldName: 'organization_id',
                 previousValue: row.organization_id ? String(row.organization_id) : 'platform',
                 newValue: targetOrgId ? String(targetOrgId) : 'platform',
@@ -1535,7 +1630,7 @@ export function registerRoutes(app: Express): void {
                 module: 'Security',
                 entityType: 'User',
                 entityId: row.id,
-                entityLabel: `${row.full_name} (${row.email})`,
+                entityLabel: `${row.full_name} (${row.email || 'Student Login ID'})`,
                 fieldName: 'status',
                 previousValue: row.status,
                 newValue: effectiveStatus,
@@ -1605,34 +1700,682 @@ export function registerRoutes(app: Express): void {
     }
   });
 
+  async function validatePlatformUserMutationProtection(
+    userIds: number[],
+    actorUserId: number,
+    options: { action: 'delete' | 'remove_roles'; roleName?: RoleName }
+  ): Promise<string | null> {
+    if (options.action === 'delete' && userIds.includes(actorUserId)) {
+      return 'Cannot delete your own active account.';
+    }
+    if (options.action === 'remove_roles' && userIds.includes(actorUserId) && (!options.roleName || options.roleName === 'super_admin')) {
+      return 'Cannot remove Super Admin role from your own active account.';
+    }
+
+    const placeholders = userIds.map(() => '?').join(',');
+    const envAdmin = getEnvSuperAdminConfig();
+    if (envAdmin) {
+      const envMatch = await queryOne<{ id: number }>(
+        `SELECT id FROM users WHERE id IN (${placeholders}) AND LOWER(email) = LOWER(?) AND COALESCE(is_deleted, 0) = 0`,
+        [...userIds, envAdmin.email]
+      );
+      if (envMatch && (options.action === 'delete' || !options.roleName || options.roleName === 'super_admin')) {
+        return 'Cannot delete or demote the environment-configured Super Admin account.';
+      }
+    }
+
+    if (options.action === 'delete' || !options.roleName || options.roleName === 'super_admin') {
+      const remSuperAdmins = await queryOne<{ cnt: number }>(
+        `SELECT COUNT(DISTINCT u.id) as cnt
+         FROM users u
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id
+         WHERE r.name = 'super_admin'
+           AND u.status = 'active'
+           AND COALESCE(u.is_deleted, 0) = 0
+           AND u.id NOT IN (${placeholders})`,
+        userIds
+      );
+      if (Number(remSuperAdmins?.cnt ?? 0) === 0) {
+        return 'Platform must retain at least one active Super Admin account.';
+      }
+    }
+
+    if (options.action === 'delete' || !options.roleName || options.roleName === 'org_owner') {
+      const affectedOwners = await queryAll<{ id: number; organization_id: number | null; full_name: string }>(
+        `SELECT u.id, u.organization_id, u.full_name
+         FROM users u
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id
+         WHERE u.id IN (${placeholders}) AND r.name = 'org_owner' AND u.organization_id IS NOT NULL`,
+        userIds
+      );
+      const checkedOrgIds = new Set<number>();
+      for (const owner of affectedOwners) {
+        const orgId = Number(owner.organization_id);
+        if (checkedOrgIds.has(orgId)) continue;
+        checkedOrgIds.add(orgId);
+        const remOwners = await queryOne<{ cnt: number }>(
+          `SELECT COUNT(DISTINCT u.id) as cnt
+           FROM users u
+           JOIN user_roles ur ON ur.user_id = u.id
+           JOIN roles r ON r.id = ur.role_id
+           WHERE u.organization_id = ?
+             AND r.name = 'org_owner'
+             AND u.status = 'active'
+             AND COALESCE(u.is_deleted, 0) = 0
+             AND u.id NOT IN (${placeholders})`,
+          [orgId, ...userIds]
+        );
+        if (Number(remOwners?.cnt ?? 0) === 0) {
+          return 'Cannot delete or remove the last active Institution Owner (org_owner) of an institution.';
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function deletePlatformUsersSafely(
+    userIds: number[],
+    actor: NonNullable<AuthRequest['user']>,
+    reason: string,
+    ipAddress: string
+  ): Promise<{ softDeletedCount: number; hardDeletedCount: number }> {
+    let softDeletedCount = 0;
+    let hardDeletedCount = 0;
+    const corrId = crypto.randomUUID().slice(0, 12);
+
+    await withTransaction(async (tx) => {
+      for (const uid of userIds) {
+        const userRow = await queryOne<{
+          id: number;
+          full_name: string;
+          email: string | null;
+          login_user_id: string | null;
+          organization_id: number | null;
+          is_deleted: number;
+        }>(
+          'SELECT id, full_name, email, login_user_id, organization_id, COALESCE(is_deleted, 0) as is_deleted FROM users WHERE id = ?',
+          [uid],
+          tx
+        );
+        if (!userRow || Number(userRow.is_deleted) === 1) continue;
+
+        const roleRows = await queryAll<{ name: RoleName }>(
+          'SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?',
+          [uid],
+          tx
+        );
+        const prevRoles = roleRows.map((r) => r.name).join(', ') || 'unassigned';
+
+        // Check linked academic, student, financial, or promotional records before deciding hard vs non-destructive soft delete
+        const linkedChecks = await Promise.all([
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_profiles WHERE user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_enrollments WHERE student_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM marks WHERE student_user_id = ? OR entered_by_user_id = ?', [uid, uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM online_exam_attempts WHERE student_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM results WHERE student_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM result_revisions WHERE student_user_id = ? OR revised_by_user_id = ?', [uid, uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM promotion_records WHERE student_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM promotion_batches WHERE processed_by_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM assignments WHERE teacher_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM assignment_submissions WHERE student_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_fee_dues WHERE student_user_id = ?', [uid], tx),
+          queryOne<{ c: number }>('SELECT COUNT(*) as c FROM payment_transactions WHERE student_user_id = ? OR collected_by_user_id = ?', [uid, uid], tx),
+        ]);
+        const hasLinkedRecords = linkedChecks.some((r) => Number(r?.c ?? 0) > 0);
+
+        await execSql('DELETE FROM sessions WHERE user_id = ?', [uid], tx);
+        await execSql('DELETE FROM user_roles WHERE user_id = ?', [uid], tx);
+        await execSql('DELETE FROM ui_customization_permissions WHERE user_id = ?', [uid], tx);
+
+        if (hasLinkedRecords) {
+          await execSql(
+            `UPDATE users
+             SET is_deleted = 1,
+                 deleted_at = datetime('now'),
+                 status = 'inactive',
+                 email = NULL,
+                 login_user_id = NULL,
+                 pending_email = NULL,
+                 email_verify_code = NULL,
+                 password_hash = '!DELETED!',
+                 updated_at = datetime('now')
+             WHERE id = ?`,
+            [uid],
+            tx
+          );
+          softDeletedCount++;
+        } else {
+          await execSql('DELETE FROM users WHERE id = ?', [uid], tx);
+          hardDeletedCount++;
+        }
+
+        await logAuditEvent(
+          {
+            organizationId: userRow.organization_id,
+            actor,
+            actionType: 'DELETE',
+            module: 'Users',
+            entityType: 'User',
+            entityId: uid,
+            entityLabel: `${userRow.full_name} (${userRow.email || userRow.login_user_id || `ID:${uid}`})`,
+            fieldName: 'account',
+            previousValue: prevRoles,
+            newValue: hasLinkedRecords ? 'soft_deleted_preserved' : 'hard_deleted',
+            reason,
+            correlationId: corrId,
+            ipAddress,
+          },
+          tx
+        );
+      }
+    });
+
+    return { softDeletedCount, hardDeletedCount };
+  }
+
   app.delete('/api/super-admin/users/:id', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
     try {
       const userId = Number(req.params.id);
-      if (userId === req.user!.id) {
-        res.status(400).json({ error: 'Cannot delete your own active account.' });
+      if (!Number.isInteger(userId) || userId <= 0) {
+        res.status(400).json({ error: 'Invalid user ID.' });
         return;
       }
+
       const target = await loadUserById(userId);
-      await execSql('DELETE FROM users WHERE id = ?', [userId]);
-      if (target) {
-        await logAuditEvent({
-          organizationId: target.organizationId,
-          actor: req.user!,
-          actionType: 'DELETE',
-          module: 'Users',
-          entityType: 'User',
-          entityId: userId,
-          entityLabel: `${target.fullName} (${target.email})`,
-          fieldName: 'account',
-          previousValue: target.primaryRole,
-          newValue: 'deleted',
-          ipAddress: getClientIp(req),
-        });
+      if (!target) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
       }
-      res.json({ message: 'User deleted.' });
+
+      const protectionError = await validatePlatformUserMutationProtection([userId], req.user!.id, { action: 'delete' });
+      if (protectionError) {
+        res.status(400).json({ error: protectionError });
+        return;
+      }
+
+      const reason = sanitizeText(req.body?.reason, 200) || 'Super Admin deleted user';
+      const outcome = await deletePlatformUsersSafely([userId], req.user!, reason, getClientIp(req));
+      res.json({
+        ...outcome,
+        message: outcome.softDeletedCount > 0
+          ? 'User account removed while preserving linked academic history.'
+          : 'User deleted permanently.',
+      });
     } catch (err) {
       console.error('Delete user failed:', err);
       res.status(500).json({ error: 'Failed to delete user.' });
+    }
+  });
+
+  app.post('/api/super-admin/users/bulk-delete', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const rawUserIds: unknown[] = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+      const userIds: number[] = Array.from(
+        new Set(rawUserIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+      );
+
+      if (userIds.length === 0) {
+        res.status(400).json({ error: 'Select at least one user to delete.' });
+        return;
+      }
+      if (userIds.length > 200) {
+        res.status(400).json({ error: 'Cannot delete more than 200 users in a single batch.' });
+        return;
+      }
+
+      const protectionError = await validatePlatformUserMutationProtection(userIds, req.user!.id, { action: 'delete' });
+      if (protectionError) {
+        res.status(400).json({ error: protectionError });
+        return;
+      }
+
+      const reason = sanitizeText(req.body?.reason, 200) || 'Super Admin bulk delete';
+      const outcome = await deletePlatformUsersSafely(userIds, req.user!, reason, getClientIp(req));
+      const deletedCount = outcome.softDeletedCount + outcome.hardDeletedCount;
+      res.json({
+        deletedCount,
+        ...outcome,
+        message: `Removed ${deletedCount} user account(s) cleanly.`,
+      });
+    } catch (err) {
+      console.error('Bulk delete users failed:', err);
+      res.status(500).json({ error: 'Failed to bulk delete users.' });
+    }
+  });
+
+  app.post('/api/super-admin/users/remove-roles', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const rawUserIds: unknown[] = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+      const userIds: number[] = Array.from(
+        new Set(rawUserIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+      );
+      if (userIds.length === 0) {
+        res.status(400).json({ error: 'Select at least one user to remove roles.' });
+        return;
+      }
+      if (userIds.length > 200) {
+        res.status(400).json({ error: 'Cannot modify more than 200 users in a single batch.' });
+        return;
+      }
+
+      const rawRoleName = sanitizeText(req.body?.roleName, 30);
+      const specificRole = rawRoleName && rawRoleName !== 'all' ? (rawRoleName as RoleName) : undefined;
+      if (specificRole && !ALL_ROLES.includes(specificRole)) {
+        res.status(400).json({ error: 'Invalid role specified.' });
+        return;
+      }
+
+      const protectionError = await validatePlatformUserMutationProtection(userIds, req.user!.id, {
+        action: 'remove_roles',
+        roleName: specificRole,
+      });
+      if (protectionError) {
+        res.status(400).json({ error: protectionError });
+        return;
+      }
+
+      const reason = sanitizeText(req.body?.reason, 200) || 'Super Admin role removal';
+      const clientIp = getClientIp(req);
+      const corrId = crypto.randomUUID().slice(0, 12);
+      let updatedCount = 0;
+
+      await withTransaction(async (tx) => {
+        for (const uid of userIds) {
+          const userRow = await queryOne<{ id: number; full_name: string; email: string | null; organization_id: number | null }>(
+            'SELECT id, full_name, email, organization_id FROM users WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+            [uid],
+            tx
+          );
+          if (!userRow) continue;
+
+          const beforeRows = await queryAll<{ name: RoleName }>(
+            'SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?',
+            [uid],
+            tx
+          );
+          const beforeRoles = beforeRows.map((r) => r.name);
+          const removed = await removeUserRoles(uid, specificRole ? [specificRole] : undefined, tx);
+          if (removed > 0) {
+            updatedCount++;
+            const afterRows = await queryAll<{ name: RoleName }>(
+              'SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?',
+              [uid],
+              tx
+            );
+            const afterRoles = afterRows.map((r) => r.name);
+            if (afterRoles.length === 0) {
+              await execSql('DELETE FROM sessions WHERE user_id = ?', [uid], tx);
+            }
+            await logAuditEvent(
+              {
+                organizationId: userRow.organization_id,
+                actor: req.user!,
+                actionType: 'UPDATE',
+                module: 'Users',
+                entityType: 'User',
+                entityId: uid,
+                entityLabel: `${userRow.full_name} (${userRow.email || `ID:${uid}`})`,
+                fieldName: 'roles',
+                previousValue: beforeRoles.join(', ') || 'none',
+                newValue: afterRoles.join(', ') || 'unassigned',
+                reason,
+                correlationId: corrId,
+                ipAddress: clientIp,
+              },
+              tx
+            );
+          }
+        }
+      });
+
+      const updatedUsers = await Promise.all(userIds.map((uid) => loadUserById(uid)));
+      res.json({
+        updatedCount,
+        users: updatedUsers.filter(Boolean),
+        message: specificRole
+          ? `Removed ${specificRole.replace(/_/g, ' ')} role from ${updatedCount} user(s).`
+          : `Removed assigned roles from ${updatedCount} user(s).`,
+      });
+    } catch (err) {
+      console.error('Remove roles failed:', err);
+      res.status(500).json({ error: 'Failed to remove user role(s).' });
+    }
+  });
+
+  // =========================================================================
+  // INSTITUTION-SPECIFIC ADMIN EMAIL & BULK ORG_ADMIN ROLE ASSIGNMENT
+  // =========================================================================
+
+  async function buildInstitutionAdminEmailRows(filters?: { search?: string; status?: string }) {
+    const search = (filters?.search || '').toLowerCase();
+    const statusFilter = (filters?.status || '').toLowerCase();
+
+    const orgs = await queryAll<{
+      id: number;
+      name: string;
+      code: string;
+      numeric_code: string | null;
+      status: string;
+      designated_admin_email: string | null;
+      designated_admin_updated_at: string | null;
+    }>(
+      `SELECT id, name, code, numeric_code, status, designated_admin_email, designated_admin_updated_at
+       FROM organizations
+       ORDER BY id DESC`
+    );
+
+    const orgEmails = orgs
+      .map((o) => String(o.designated_admin_email || '').trim().toLowerCase())
+      .filter(Boolean);
+
+    const userMap = new Map<
+      string,
+      {
+        id: number;
+        organization_id: number;
+        full_name: string;
+        email: string;
+        status: string;
+        roles: RoleName[];
+        role_displays: string[];
+      }
+    >();
+
+    if (orgEmails.length > 0) {
+      const matchedUsers = await queryAll<{
+        id: number;
+        organization_id: number;
+        full_name: string;
+        email: string;
+        status: string;
+      }>(
+        `SELECT id, organization_id, full_name, LOWER(email) as email, status
+         FROM users
+         WHERE organization_id IS NOT NULL
+           AND email IS NOT NULL
+           AND COALESCE(is_deleted, 0) = 0`,
+        []
+      );
+
+      const userIds = matchedUsers.map((u) => Number(u.id));
+      const rolesMap = new Map<number, { roles: RoleName[]; displays: string[] }>();
+      if (userIds.length > 0) {
+        const pl = userIds.map(() => '?').join(',');
+        const roleRows = await queryAll<{ user_id: number; name: RoleName; display_name: string }>(
+          `SELECT ur.user_id, r.name, r.display_name
+           FROM user_roles ur
+           JOIN roles r ON r.id = ur.role_id
+           WHERE ur.user_id IN (${pl})`,
+          userIds
+        );
+        for (const rr of roleRows) {
+          const uid = Number(rr.user_id);
+          if (!rolesMap.has(uid)) rolesMap.set(uid, { roles: [], displays: [] });
+          rolesMap.get(uid)!.roles.push(rr.name);
+          rolesMap.get(uid)!.displays.push(rr.display_name);
+        }
+      }
+
+      for (const u of matchedUsers) {
+        const r = rolesMap.get(Number(u.id)) || { roles: [], displays: [] };
+        userMap.set(`${u.organization_id}:${u.email.toLowerCase()}`, {
+          id: Number(u.id),
+          organization_id: Number(u.organization_id),
+          full_name: u.full_name,
+          email: u.email,
+          status: u.status,
+          roles: r.roles,
+          role_displays: r.displays,
+        });
+      }
+    }
+
+    const items = orgs.map((o) => {
+      const email = String(o.designated_admin_email || '').trim().toLowerCase();
+      const matched = email ? userMap.get(`${o.id}:${email}`) || null : null;
+      let assignmentStatus: 'not_configured' | 'user_not_found' | 'already_assigned' | 'ready_to_assign' = 'not_configured';
+      if (email) {
+        if (!matched) assignmentStatus = 'user_not_found';
+        else if (matched.roles.includes('org_admin')) assignmentStatus = 'already_assigned';
+        else assignmentStatus = 'ready_to_assign';
+      }
+
+      return {
+        organization_id: Number(o.id),
+        organization_name: o.name,
+        organization_code: o.code,
+        numeric_code: o.numeric_code || '',
+        organization_status: o.status,
+        designated_admin_email: email,
+        designated_admin_updated_at: o.designated_admin_updated_at || null,
+        matched_user_id: matched ? matched.id : null,
+        matched_user_name: matched ? matched.full_name : null,
+        matched_user_status: matched ? matched.status : null,
+        current_roles: matched ? matched.roles : [],
+        current_role_displays: matched ? matched.role_displays : [],
+        target_role: 'org_admin' as RoleName,
+        assignment_status: assignmentStatus,
+      };
+    });
+
+    return items.filter((item) => {
+      if (statusFilter && statusFilter !== 'all' && item.assignment_status !== statusFilter) return false;
+      if (search) {
+        const hay = `${item.organization_name} ${item.organization_code} ${item.numeric_code} ${item.designated_admin_email} ${item.matched_user_name || ''}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+  }
+
+  app.get('/api/super-admin/institution-admin-emails', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const search = sanitizeText(req.query.search, 120);
+      const status = sanitizeText(req.query.status, 30);
+      const items = await buildInstitutionAdminEmailRows({ search, status });
+      res.json({ items });
+    } catch (err) {
+      console.error('List institution admin emails failed:', err);
+      res.status(500).json({ error: 'Failed to load institution admin emails.' });
+    }
+  });
+
+  app.put('/api/super-admin/institution-admin-emails/:orgId', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = Number(req.params.orgId);
+      if (!Number.isInteger(orgId) || orgId <= 0) {
+        res.status(400).json({ error: 'Invalid institution ID.' });
+        return;
+      }
+      const org = await queryOne<{ id: number; name: string; designated_admin_email: string | null }>(
+        'SELECT id, name, designated_admin_email FROM organizations WHERE id = ?',
+        [orgId]
+      );
+      if (!org) {
+        res.status(404).json({ error: 'Institution not found.' });
+        return;
+      }
+
+      const rawEmail = sanitizeText(req.body?.email, 160).toLowerCase();
+      if (rawEmail && !isValidEmail(rawEmail)) {
+        res.status(400).json({ error: 'Please enter a valid admin email address.' });
+        return;
+      }
+
+      if (rawEmail) {
+        const dup = await queryOne<{ id: number; name: string }>(
+          'SELECT id, name FROM organizations WHERE LOWER(designated_admin_email) = LOWER(?) AND id != ?',
+          [rawEmail, orgId]
+        );
+        if (dup) {
+          res.status(409).json({
+            error: `Email "${rawEmail}" is already configured for institution "${dup.name}". Duplicate admin emails across multiple institutions are not allowed.`,
+          });
+          return;
+        }
+      }
+
+      await execSql(
+        `UPDATE organizations
+         SET designated_admin_email = ?,
+             designated_admin_updated_at = CASE WHEN ? IS NOT NULL THEN datetime('now') ELSE NULL END,
+             updated_at = datetime('now')
+         WHERE id = ?`,
+        [rawEmail || null, rawEmail || null, orgId]
+      );
+
+      await logAuditEvent({
+        organizationId: orgId,
+        actor: req.user!,
+        actionType: 'UPDATE',
+        module: 'Users',
+        entityType: 'Organization',
+        entityId: orgId,
+        entityLabel: org.name,
+        fieldName: 'designated_admin_email',
+        previousValue: org.designated_admin_email || '',
+        newValue: rawEmail || '',
+        reason: 'Configured institution designated admin email',
+        ipAddress: getClientIp(req),
+      });
+
+      const items = await buildInstitutionAdminEmailRows();
+      const updated = items.find((i) => i.organization_id === orgId) || null;
+      res.json({
+        item: updated,
+        message: rawEmail ? `Saved designated admin email for ${org.name}.` : `Cleared designated admin email for ${org.name}.`,
+      });
+    } catch (err) {
+      console.error('Save designated admin email failed:', err);
+      res.status(500).json({ error: 'Failed to save institution admin email.' });
+    }
+  });
+
+  app.post('/api/super-admin/institution-admin-emails/bulk-assign', requireAuth, requireRole(['super_admin']), async (req: AuthRequest, res: Response) => {
+    try {
+      const rawOrgIds: unknown[] = Array.isArray(req.body?.organizationIds) ? req.body.organizationIds : [];
+      const organizationIds: number[] = Array.from(
+        new Set(rawOrgIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+      );
+
+      if (organizationIds.length === 0) {
+        res.status(400).json({ error: 'Select at least one institution to assign the Institution Admin role.' });
+        return;
+      }
+      if (organizationIds.length > 200) {
+        res.status(400).json({ error: 'Cannot process more than 200 institutions in a single batch.' });
+        return;
+      }
+
+      const reason = sanitizeText(req.body?.reason, 200) || 'Super Admin institution admin role assignment';
+      const clientIp = getClientIp(req);
+      const corrId = crypto.randomUUID().slice(0, 12);
+
+      let assigned = 0;
+      let skippedAlreadyAssigned = 0;
+      let userNotFound = 0;
+      let notConfigured = 0;
+      const results: Array<{
+        organizationId: number;
+        organizationName: string;
+        email: string;
+        outcome: 'assigned' | 'already_assigned' | 'user_not_found' | 'not_configured';
+        userName?: string;
+      }> = [];
+
+      await withTransaction(async (tx) => {
+        for (const orgId of organizationIds) {
+          const org = await queryOne<{ id: number; name: string; designated_admin_email: string | null }>(
+            'SELECT id, name, designated_admin_email FROM organizations WHERE id = ?',
+            [orgId],
+            tx
+          );
+          if (!org) continue;
+
+          const designatedEmail = String(org.designated_admin_email || '').trim().toLowerCase();
+          if (!designatedEmail) {
+            notConfigured++;
+            results.push({ organizationId: orgId, organizationName: org.name, email: '', outcome: 'not_configured' });
+            continue;
+          }
+
+          // Strict institution isolation: only match user belonging to THIS organization_id
+          const targetUser = await queryOne<{ id: number; full_name: string; email: string }>(
+            `SELECT id, full_name, email
+             FROM users
+             WHERE organization_id = ? AND LOWER(email) = LOWER(?) AND COALESCE(is_deleted, 0) = 0`,
+            [orgId, designatedEmail],
+            tx
+          );
+
+          if (!targetUser) {
+            userNotFound++;
+            results.push({
+              organizationId: orgId,
+              organizationName: org.name,
+              email: designatedEmail,
+              outcome: 'user_not_found',
+            });
+            continue;
+          }
+
+          // Additive org_admin role assignment ONLY — never assigns super_admin and never removes existing roles
+          const added = await addUserRole(Number(targetUser.id), 'org_admin', tx);
+          if (!added) {
+            skippedAlreadyAssigned++;
+            results.push({
+              organizationId: orgId,
+              organizationName: org.name,
+              email: designatedEmail,
+              outcome: 'already_assigned',
+              userName: targetUser.full_name,
+            });
+            continue;
+          }
+
+          assigned++;
+          results.push({
+            organizationId: orgId,
+            organizationName: org.name,
+            email: designatedEmail,
+            outcome: 'assigned',
+            userName: targetUser.full_name,
+          });
+
+          await logAuditEvent(
+            {
+              organizationId: orgId,
+              actor: req.user!,
+              actionType: 'UPDATE',
+              module: 'Users',
+              entityType: 'User',
+              entityId: Number(targetUser.id),
+              entityLabel: `${targetUser.full_name} (${designatedEmail})`,
+              fieldName: 'role_assignment',
+              previousValue: 'existing_roles_preserved',
+              newValue: 'org_admin',
+              reason,
+              correlationId: corrId,
+              ipAddress: clientIp,
+            },
+            tx
+          );
+        }
+      });
+
+      const items = await buildInstitutionAdminEmailRows();
+      res.json({
+        items,
+        results,
+        summary: { assigned, skippedAlreadyAssigned, userNotFound, notConfigured },
+        message: `Assigned Institution Admin role to ${assigned} user(s).${userNotFound > 0 ? ` ${userNotFound} not found in their institution.` : ''}${skippedAlreadyAssigned > 0 ? ` ${skippedAlreadyAssigned} already assigned.` : ''}`,
+      });
+    } catch (err) {
+      console.error('Bulk assign institution admin role failed:', err);
+      res.status(500).json({ error: 'Failed to assign institution admin roles.' });
     }
   });
 
@@ -1773,7 +2516,7 @@ export function registerRoutes(app: Express): void {
            o.name as organization_name,
            o.code as organization_code,
            o.status as organization_status,
-           (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) as user_count,
+           (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id AND COALESCE(u.is_deleted, 0) = 0) as user_count,
            s.id as subscription_id,
            s.plan_id,
            s.status as subscription_status,
@@ -2149,7 +2892,11 @@ export function registerRoutes(app: Express): void {
   app.get('/api/student/dashboard', requireAuth, requireRole(['student']), async (req: AuthRequest, res: Response) => {
     try {
       const user = req.user!;
-      const orgId = user.organizationId!;
+      if (!user.organizationId) {
+        res.status(403).json({ error: 'No institution assigned to your student account.' });
+        return;
+      }
+      const orgId = user.organizationId;
 
       const [organization, studentProfile, enrollments, publishedResultsCount, pendingAssignmentsCount, duesSummary, onlineExamsCount] =
         await Promise.all([

@@ -29,11 +29,12 @@ export interface AuthUser {
   currency: string;
   fullName: string;
   email: string;
+  loginUserId?: string;
   status: 'active' | 'inactive';
   emailVerified: boolean;
   pendingEmail: string | null;
   roles: RoleName[];
-  primaryRole: RoleName;
+  primaryRole: RoleName | 'unassigned';
   canCustomizeUi: boolean;
   subscription?: AuthSubscriptionSummary | null;
 }
@@ -42,6 +43,7 @@ export interface OrganizationRecord {
   id: number;
   name: string;
   code: string;
+  numeric_code?: string | null;
   email: string;
   phone: string;
   address: string;
@@ -54,6 +56,8 @@ export interface OrganizationRecord {
   date_format?: string;
   approval_status?: 'pending' | 'approved' | 'rejected';
   status: 'active' | 'inactive';
+  designated_admin_email?: string | null;
+  designated_admin_updated_at?: string | null;
   created_at: string;
   updated_at?: string;
   user_count?: number;
@@ -64,6 +68,23 @@ export interface OrganizationRecord {
   subscription_expiry?: string | null;
   plan_name?: string | null;
   max_users?: number | null;
+}
+
+export interface InstitutionAdminEmailRecord {
+  organization_id: number;
+  organization_name: string;
+  organization_code: string;
+  numeric_code?: string | null;
+  organization_status: 'active' | 'inactive';
+  designated_admin_email: string;
+  designated_admin_updated_at: string | null;
+  matched_user_id: number | null;
+  matched_user_name: string | null;
+  matched_user_status: string | null;
+  current_roles: RoleName[];
+  current_role_displays: string[];
+  target_role: RoleName;
+  assignment_status: 'not_configured' | 'user_not_found' | 'already_assigned' | 'ready_to_assign';
 }
 
 export interface SubscriptionPlanRecord {
@@ -111,6 +132,7 @@ export interface PlatformUserRecord {
   id: number;
   full_name: string;
   email: string;
+  login_user_id?: string | null;
   mobile?: string;
   status: 'active' | 'inactive';
   organization_id: number | null;
@@ -118,6 +140,8 @@ export interface PlatformUserRecord {
   organization_code?: string | null;
   role: RoleName;
   role_display: string;
+  roles?: RoleName[];
+  role_displays?: string[];
   email_verified?: number;
   created_at: string;
   last_login_at?: string | null;

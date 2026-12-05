@@ -10,7 +10,7 @@ interface AuthContextValue {
   toasts: ToastItem[];
   addToast: (type: ToastItem['type'], title: string, message?: string) => void;
   removeToast: (id: string) => void;
-  login: (email: string, password: string, remember: boolean) => Promise<AuthUser>;
+  login: (identifier: string, password: string, remember: boolean) => Promise<AuthUser>;
   setupSuperAdmin: (fullName: string, email: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -99,10 +99,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const login = useCallback(async (email: string, password: string, remember: boolean): Promise<AuthUser> => {
+  const login = useCallback(async (identifier: string, password: string, remember: boolean): Promise<AuthUser> => {
     const data = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password, remember }),
+      body: JSON.stringify({ identifier, email: identifier, password, remember }),
     });
     setAuthToken(data.token);
     setUser(data.user);

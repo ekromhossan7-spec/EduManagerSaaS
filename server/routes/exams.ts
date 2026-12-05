@@ -3,6 +3,7 @@ import type { Express, Response } from 'express';
 import { execSql, queryAll, queryOne, withTransaction, type SqlExecutor } from '../db.ts';
 import {
   ACADEMIC_ROLES,
+  hasRole,
   logActivity,
   logAuditEvent,
   requireAuth,
@@ -90,12 +91,13 @@ export async function recalculateExamResults(
        FROM student_enrollments se
        JOIN users u ON u.id = se.student_user_id
        WHERE se.organization_id = ? AND se.session_id = ? AND se.class_id = ?
+         AND COALESCE(u.is_deleted, 0) = 0
          AND (? IS NULL OR se.section_id = ?)
        UNION
        SELECT sp.user_id as student_user_id, sp.section_id as section_id, sp.roll_number as roll_number
        FROM student_profiles sp
        JOIN users u ON u.id = sp.user_id
-       WHERE sp.organization_id = ? AND sp.class_id = ? AND u.status = 'active'
+       WHERE sp.organization_id = ? AND sp.class_id = ? AND u.status = 'active' AND COALESCE(u.is_deleted, 0) = 0
          AND (sp.session_id IS NULL OR sp.session_id = ?)
          AND (? IS NULL OR sp.section_id = ?)
          AND NOT EXISTS (
@@ -319,7 +321,9 @@ export function registerExamRoutes(app: Express): void {
         params.push(classId);
       }
 
-      if (req.user!.primaryRole === 'student') {
+      const isStaff = STAFF_ROLES.some((r) => hasRole(req.user, r));
+      const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+      if (!isStaff && hasRole(req.user, 'student')) {
         const sp = await queryOne<{ class_id: number | null }>(
           'SELECT class_id FROM student_profiles WHERE user_id = ? AND organization_id = ?',
           [req.user!.id, orgId]
@@ -330,7 +334,7 @@ export function registerExamRoutes(app: Express): void {
         }
         whereClause += " AND e.class_id = ? AND e.status = 'active'";
         params.push(sp.class_id);
-      } else if (req.user!.primaryRole === 'teacher') {
+      } else if (!isAcademicAdmin && hasRole(req.user, 'teacher')) {
         whereClause += ` AND (
           EXISTS (SELECT 1 FROM classes c2 WHERE c2.id = e.class_id AND c2.teacher_id = ? AND c2.organization_id = e.organization_id)
           OR EXISTS (SELECT 1 FROM class_subjects cs WHERE cs.class_id = e.class_id AND cs.teacher_id = ? AND cs.organization_id = e.organization_id)
@@ -425,6 +429,49 @@ export function registerExamRoutes(app: Express): void {
         }
       }
 
+      const inputSubjects = Array.isArray(req.body?.subjects) ? req.body.subjects : [];
+      const validatedSubjects: Array<{
+        subjectId: number;
+        fullMarks: number;
+        passMarks: number;
+        theoryFull: number;
+        practicalFull: number;
+        hasPractical: number;
+        examDate: string;
+      }> = [];
+
+      for (const s of inputSubjects) {
+        const subjectId = Number(s.subjectId);
+        if (!subjectId) continue;
+        const hasPractical = s.hasPractical ? 1 : 0;
+        const practicalFull = hasPractical ? Math.max(0, Number(s.practicalFullMarks ?? 0)) : 0;
+        const theoryFull = hasPractical ? Math.max(0, Number(s.theoryFullMarks ?? 0)) : 100;
+        const fullMarks = Number(s.fullMarks ?? (hasPractical ? theoryFull + practicalFull : 100));
+        const passMarks = Number(s.passMarks ?? 33);
+
+        if (fullMarks !== 100) {
+          res.status(400).json({ error: 'Each subject must have Full Marks equal to 100.' });
+          return;
+        }
+        if (hasPractical && theoryFull + practicalFull !== 100) {
+          res.status(400).json({ error: 'Theory Full Marks + Practical Full Marks must equal 100.' });
+          return;
+        }
+        if (!Number.isFinite(passMarks) || passMarks < 0 || passMarks > 100) {
+          res.status(400).json({ error: 'Pass marks must be between 0 and 100.' });
+          return;
+        }
+        validatedSubjects.push({
+          subjectId,
+          fullMarks: 100,
+          passMarks,
+          theoryFull,
+          practicalFull,
+          hasPractical,
+          examDate: sanitizeText(s.examDate, 20),
+        });
+      }
+
       const examId = await withTransaction(async (tx) => {
         const info = await execSql(
           `INSERT INTO examinations (
@@ -452,15 +499,8 @@ export function registerExamRoutes(app: Express): void {
         );
         const createdExamId = info.lastInsertRowid;
 
-        const inputSubjects = Array.isArray(req.body?.subjects) ? req.body.subjects : [];
-        if (inputSubjects.length > 0) {
-          for (const s of inputSubjects) {
-            const subjectId = Number(s.subjectId);
-            if (!subjectId) continue;
-            const hasPractical = s.hasPractical ? 1 : 0;
-            const practicalFull = hasPractical ? Math.max(0, Number(s.practicalFullMarks ?? 0)) : 0;
-            const theoryFull = hasPractical ? Math.max(0, Number(s.theoryFullMarks ?? 0)) : Number(s.fullMarks ?? 100);
-            const fullMarks = hasPractical && s.fullMarks === undefined ? theoryFull + practicalFull : Number(s.fullMarks ?? 100);
+        if (validatedSubjects.length > 0) {
+          for (const s of validatedSubjects) {
             await execSql(
               `INSERT OR IGNORE INTO examination_subjects (
                  organization_id, examination_id, subject_id, full_marks, pass_marks,
@@ -469,30 +509,31 @@ export function registerExamRoutes(app: Express): void {
               [
                 orgId,
                 createdExamId,
-                subjectId,
-                fullMarks,
-                Number(s.passMarks ?? 33),
-                theoryFull,
-                practicalFull,
-                hasPractical,
-                sanitizeText(s.examDate, 20),
+                s.subjectId,
+                100,
+                s.passMarks,
+                s.theoryFull,
+                s.practicalFull,
+                s.hasPractical,
+                s.examDate,
               ],
               tx
             );
           }
         } else {
-          const assigned = await queryAll<{ subject_id: number; full_marks: number; pass_marks: number }>(
-            'SELECT subject_id, full_marks, pass_marks FROM class_subjects WHERE organization_id = ? AND class_id = ?',
+          const assigned = await queryAll<{ subject_id: number; pass_marks: number }>(
+            'SELECT subject_id, pass_marks FROM class_subjects WHERE organization_id = ? AND class_id = ?',
             [orgId, classId],
             tx
           );
           for (const a of assigned) {
+            const passVal = Math.min(100, Math.max(0, Number(a.pass_marks ?? 33)));
             await execSql(
               `INSERT OR IGNORE INTO examination_subjects (
                  organization_id, examination_id, subject_id, full_marks, pass_marks,
                  theory_full_marks, practical_full_marks, has_practical
-               ) VALUES (?, ?, ?, ?, ?, ?, 0, 0)`,
-              [orgId, createdExamId, a.subject_id, a.full_marks, a.pass_marks, a.full_marks],
+               ) VALUES (?, ?, ?, 100, ?, 100, 0, 0)`,
+              [orgId, createdExamId, a.subject_id, passVal],
               tx
             );
           }
@@ -742,15 +783,27 @@ export function registerExamRoutes(app: Express): void {
         ? (rawFull !== undefined ? rawFull : (rawTheory ?? 0) + practicalFullMarks)
         : (rawFull ?? 100);
       const theoryFullMarks = hasPractical
-        ? (rawTheory !== undefined ? rawTheory : Math.max(0, fullMarks - practicalFullMarks))
-        : fullMarks;
+        ? (rawTheory !== undefined ? rawTheory : Math.max(0, 100 - practicalFullMarks))
+        : 100;
       const passMarks = Number(req.body?.passMarks ?? 33);
       const examDate = sanitizeText(req.body?.examDate, 20);
 
       const exam = await queryOne('SELECT id FROM examinations WHERE id = ? AND organization_id = ?', [examinationId, orgId]);
       const subj = await queryOne('SELECT id FROM subjects WHERE id = ? AND organization_id = ?', [subjectId, orgId]);
-      if (!exam || !subj || fullMarks <= 0 || passMarks < 0 || passMarks > fullMarks || (hasPractical && theoryFullMarks + practicalFullMarks !== fullMarks)) {
-        res.status(400).json({ error: 'Valid examination, subject, and marks configuration required (Theory + Practical must equal Full Marks).' });
+      if (!exam || !subj) {
+        res.status(400).json({ error: 'Valid examination and subject are required.' });
+        return;
+      }
+      if (fullMarks !== 100) {
+        res.status(400).json({ error: 'Every subject must have Full Marks equal to 100.' });
+        return;
+      }
+      if (hasPractical && theoryFullMarks + practicalFullMarks !== 100) {
+        res.status(400).json({ error: 'Theory Full Marks + Practical Full Marks must equal 100.' });
+        return;
+      }
+      if (!Number.isFinite(passMarks) || passMarks < 0 || passMarks > 100) {
+        res.status(400).json({ error: 'Pass Marks must be between 0 and 100.' });
         return;
       }
 
@@ -822,7 +875,7 @@ export function registerExamRoutes(app: Express): void {
         res.status(404).json({ error: 'Examination not found.' });
         return;
       }
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id), subjectId || undefined);
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden: Not assigned to this class/subject.' });
@@ -886,7 +939,7 @@ export function registerExamRoutes(app: Express): void {
         res.status(404).json({ error: 'Examination not found.' });
         return;
       }
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id), subjectId);
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden.' });
@@ -1012,7 +1065,7 @@ export function registerExamRoutes(app: Express): void {
         return;
       }
 
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id), Number(attempt.subject_id));
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden.' });
@@ -1415,7 +1468,7 @@ export function registerExamRoutes(app: Express): void {
         return;
       }
 
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id), subjectId);
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden: You can only view or enter marks for your assigned classes and subjects.' });
@@ -1448,6 +1501,7 @@ export function registerExamRoutes(app: Express): void {
            roster.student_user_id,
            u.full_name,
            sp.student_code,
+           COALESCE(u.login_user_id, '') as login_user_id,
            roster.roll_number,
            roster.section_id,
            sec.name as section_name,
@@ -1466,12 +1520,13 @@ export function registerExamRoutes(app: Express): void {
            FROM student_enrollments se
            JOIN users u2 ON u2.id = se.student_user_id
            WHERE se.organization_id = ? AND se.session_id = ? AND se.class_id = ?
+             AND COALESCE(u2.is_deleted, 0) = 0
              AND (? IS NULL OR se.section_id = ?)
            UNION
            SELECT sp2.user_id as student_user_id, sp2.section_id as section_id, sp2.roll_number as roll_number
            FROM student_profiles sp2
            JOIN users u2 ON u2.id = sp2.user_id
-           WHERE sp2.organization_id = ? AND sp2.class_id = ? AND u2.status = 'active'
+           WHERE sp2.organization_id = ? AND sp2.class_id = ? AND u2.status = 'active' AND COALESCE(u2.is_deleted, 0) = 0
              AND (? IS NULL OR sp2.section_id = ?)
              AND NOT EXISTS (
                SELECT 1 FROM student_enrollments se2
@@ -1523,7 +1578,10 @@ export function registerExamRoutes(app: Express): void {
           : 'draft';
       const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
 
-      if ((action === 'reviewed' || action === 'approved') && !ACADEMIC_ROLES.includes(req.user!.primaryRole)) {
+      const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+      const isTeacherOnly = !isAcademicAdmin && hasRole(req.user, 'teacher');
+
+      if ((action === 'reviewed' || action === 'approved') && !isAcademicAdmin) {
         res.status(403).json({ error: 'Only Academic Admins or Institution Admins can approve marks.' });
         return;
       }
@@ -1543,14 +1601,14 @@ export function registerExamRoutes(app: Express): void {
         });
         return;
       }
-      if (exam.approval_status === 'approved' && req.user!.primaryRole === 'teacher') {
+      if (exam.approval_status === 'approved' && isTeacherOnly) {
         res.status(409).json({
           error: 'Examination marks are already approved by Admin. Contact your administrator to revise.',
         });
         return;
       }
 
-      if (req.user!.primaryRole === 'teacher') {
+      if (isTeacherOnly) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id), subjectId);
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden: You are not assigned to teach this class/subject.' });
@@ -1707,6 +1765,440 @@ export function registerExamRoutes(app: Express): void {
     }
   });
 
+  // =========================================================================
+  // STUDENT-BASED MARK ENTRY (ALL SUBJECTS FOR AN INDIVIDUAL STUDENT)
+  // =========================================================================
+
+  app.get('/api/org/examinations/:id/students', requireAuth, requireRole([...ACADEMIC_ROLES, 'teacher']), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const examinationId = Number(req.params.id);
+      const sectionIdFilter = req.query.sectionId ? Number(req.query.sectionId) : null;
+
+      if (!examinationId) {
+        res.status(400).json({ error: 'Examination ID is required.' });
+        return;
+      }
+
+      const exam = await queryOne<{
+        id: number;
+        class_id: number;
+        section_id: number | null;
+        session_id: number;
+      }>(
+        'SELECT id, class_id, section_id, session_id FROM examinations WHERE id = ? AND organization_id = ?',
+        [examinationId, orgId]
+      );
+      if (!exam) {
+        res.status(404).json({ error: 'Examination not found.' });
+        return;
+      }
+
+      const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+      if (!isAcademicAdmin && hasRole(req.user, 'teacher')) {
+        const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id));
+        if (!assigned) {
+          res.status(403).json({ error: 'Forbidden: You are not assigned to this class.' });
+          return;
+        }
+      }
+
+      const effectiveSectionId = sectionIdFilter || (exam.section_id ? Number(exam.section_id) : null);
+
+      const students = await queryAll(
+        `SELECT
+           roster.student_user_id,
+           u.full_name,
+           sp.student_code,
+           COALESCE(u.login_user_id, '') as login_user_id,
+           roster.roll_number,
+           roster.section_id,
+           sec.name as section_name
+         FROM (
+           SELECT se.student_user_id as student_user_id, se.section_id as section_id, se.roll_number as roll_number
+           FROM student_enrollments se
+           JOIN users u2 ON u2.id = se.student_user_id
+           WHERE se.organization_id = ? AND se.session_id = ? AND se.class_id = ?
+             AND COALESCE(u2.is_deleted, 0) = 0
+             AND (? IS NULL OR se.section_id = ?)
+           UNION
+           SELECT sp2.user_id as student_user_id, sp2.section_id as section_id, sp2.roll_number as roll_number
+           FROM student_profiles sp2
+           JOIN users u2 ON u2.id = sp2.user_id
+           WHERE sp2.organization_id = ? AND sp2.class_id = ? AND u2.status = 'active' AND COALESCE(u2.is_deleted, 0) = 0
+             AND (? IS NULL OR sp2.section_id = ?)
+             AND NOT EXISTS (
+               SELECT 1 FROM student_enrollments se2
+               WHERE se2.organization_id = sp2.organization_id AND se2.student_user_id = sp2.user_id AND se2.session_id = ?
+             )
+         ) roster
+         JOIN users u ON u.id = roster.student_user_id
+         JOIN student_profiles sp ON sp.user_id = u.id
+         LEFT JOIN sections sec ON sec.id = roster.section_id
+         ORDER BY CAST(NULLIF(roster.roll_number, '') AS INTEGER) ASC, u.full_name ASC`,
+        [
+          orgId,
+          exam.session_id,
+          exam.class_id,
+          effectiveSectionId,
+          effectiveSectionId,
+          orgId,
+          exam.class_id,
+          effectiveSectionId,
+          effectiveSectionId,
+          exam.session_id,
+        ]
+      );
+
+      res.json({ students });
+    } catch (err) {
+      console.error('Load exam students failed:', err);
+      res.status(500).json({ error: 'Failed to load enrolled students.' });
+    }
+  });
+
+  app.get('/api/org/marks-by-student', requireAuth, requireRole([...ACADEMIC_ROLES, 'teacher']), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const examinationId = Number(req.query.examinationId);
+      const studentUserId = Number(req.query.studentUserId);
+
+      if (!examinationId || !studentUserId) {
+        res.status(400).json({ error: 'Examination and student are required.' });
+        return;
+      }
+
+      const exam = await queryOne<{
+        id: number;
+        class_id: number;
+        section_id: number | null;
+        session_id: number;
+        approval_status: string;
+        delivery_mode: string;
+        name: string;
+      }>(
+        'SELECT id, class_id, section_id, session_id, approval_status, delivery_mode, name FROM examinations WHERE id = ? AND organization_id = ?',
+        [examinationId, orgId]
+      );
+      if (!exam) {
+        res.status(404).json({ error: 'Examination not found.' });
+        return;
+      }
+
+      const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+      const isTeacherOnly = !isAcademicAdmin && hasRole(req.user, 'teacher');
+      let isClassTeacher = false;
+      if (isTeacherOnly) {
+        const clsT = await queryOne(
+          'SELECT id FROM classes WHERE id = ? AND organization_id = ? AND teacher_id = ?',
+          [exam.class_id, orgId, req.user!.id]
+        );
+        isClassTeacher = Boolean(clsT);
+        if (!isClassTeacher) {
+          const assignedAny = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id));
+          if (!assignedAny) {
+            res.status(403).json({ error: 'Forbidden: You are not assigned to this class.' });
+            return;
+          }
+        }
+      }
+
+      const student = await queryOne<Record<string, unknown>>(
+        `SELECT u.id as student_user_id, u.full_name, sp.student_code, COALESCE(u.login_user_id, '') as login_user_id,
+                COALESCE(NULLIF(se.roll_number, ''), sp.roll_number) as roll_number,
+                sec.name as section_name
+         FROM users u
+         JOIN student_profiles sp ON sp.user_id = u.id
+         LEFT JOIN student_enrollments se ON se.student_user_id = u.id AND se.session_id = ? AND se.organization_id = ?
+         LEFT JOIN sections sec ON sec.id = COALESCE(se.section_id, sp.section_id)
+         WHERE u.id = ? AND u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0
+           AND (se.class_id = ? OR (se.id IS NULL AND sp.class_id = ?))`,
+        [exam.session_id, orgId, studentUserId, orgId, exam.class_id, exam.class_id]
+      );
+      if (!student) {
+        res.status(404).json({ error: 'Student is not enrolled in this examination class.' });
+        return;
+      }
+
+      let teacherSubjectClause = '';
+      const params: Array<string | number> = [studentUserId, orgId, studentUserId, orgId, orgId, examinationId];
+      if (isTeacherOnly && !isClassTeacher) {
+        teacherSubjectClause = ` AND EXISTS (
+          SELECT 1 FROM class_subjects cs
+          WHERE cs.organization_id = es.organization_id AND cs.class_id = ? AND cs.subject_id = es.subject_id AND cs.teacher_id = ?
+        )`;
+        params.push(exam.class_id, req.user!.id);
+      }
+
+      const subjects = await queryAll(
+        `SELECT
+           es.subject_id,
+           sub.name as subject_name,
+           sub.code as subject_code,
+           es.full_marks,
+           es.pass_marks,
+           es.theory_full_marks,
+           es.practical_full_marks,
+           es.has_practical,
+           es.exam_date,
+           m.id as mark_id,
+           m.obtained_marks,
+           m.theory_marks,
+           m.practical_marks,
+           COALESCE(m.source_type, 'manual') as source_type,
+           COALESCE(m.remarks, '') as remarks,
+           m.status as mark_status,
+           m.updated_at,
+           oa.status as online_attempt_status,
+           oa.total_score as online_score
+         FROM examination_subjects es
+         JOIN subjects sub ON sub.id = es.subject_id
+         LEFT JOIN marks m ON m.examination_id = es.examination_id AND m.subject_id = es.subject_id
+           AND m.student_user_id = ? AND m.organization_id = ?
+         LEFT JOIN online_exam_attempts oa ON oa.examination_id = es.examination_id AND oa.subject_id = es.subject_id
+           AND oa.student_user_id = ? AND oa.organization_id = ?
+         WHERE es.organization_id = ? AND es.examination_id = ?${teacherSubjectClause}
+         ORDER BY sub.name ASC`,
+        params
+      );
+
+      res.json({ exam, student, subjects });
+    } catch (err) {
+      console.error('Load student marks failed:', err);
+      res.status(500).json({ error: 'Failed to load student marks entry sheet.' });
+    }
+  });
+
+  app.post('/api/org/marks/student-bulk', requireAuth, requireRole([...ACADEMIC_ROLES, 'teacher']), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const examinationId = Number(req.body?.examinationId);
+      const studentUserId = Number(req.body?.studentUserId);
+      const requestedAction = sanitizeText(req.body?.action, 20).toLowerCase();
+      const action: 'draft' | 'submitted' | 'reviewed' | 'approved' =
+        ['submitted', 'reviewed', 'approved'].includes(requestedAction)
+          ? (requestedAction as 'submitted' | 'reviewed' | 'approved')
+          : 'draft';
+      const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+
+      if (!examinationId || !studentUserId) {
+        res.status(400).json({ error: 'Examination and student are required.' });
+        return;
+      }
+      if (entries.length === 0) {
+        res.status(400).json({ error: 'No subject marks provided to save.' });
+        return;
+      }
+
+      const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+      const isTeacherOnly = !isAcademicAdmin && hasRole(req.user, 'teacher');
+
+      if ((action === 'reviewed' || action === 'approved') && !isAcademicAdmin) {
+        res.status(403).json({ error: 'Only Academic Admins or Institution Admins can approve marks.' });
+        return;
+      }
+
+      const exam = await queryOne<{ id: number; class_id: number; session_id: number; approval_status: string; name: string }>(
+        'SELECT id, class_id, session_id, approval_status, name FROM examinations WHERE id = ? AND organization_id = ?',
+        [examinationId, orgId]
+      );
+      if (!exam) {
+        res.status(404).json({ error: 'Examination not found.' });
+        return;
+      }
+
+      if (exam.approval_status === 'published') {
+        res.status(409).json({
+          error: 'Results are already published. Authorized personnel must use the Post-Publication Revision workflow.',
+        });
+        return;
+      }
+      if (exam.approval_status === 'approved' && isTeacherOnly) {
+        res.status(409).json({
+          error: 'Examination marks are already approved by Admin. Contact your administrator to revise.',
+        });
+        return;
+      }
+
+      const student = await queryOne<{ id: number; full_name: string }>(
+        `SELECT u.id, u.full_name
+         FROM users u
+         JOIN student_profiles sp ON sp.user_id = u.id
+         LEFT JOIN student_enrollments se ON se.student_user_id = u.id AND se.session_id = ? AND se.organization_id = ?
+         WHERE u.id = ? AND u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0
+           AND (se.class_id = ? OR (se.id IS NULL AND sp.class_id = ?))`,
+        [exam.session_id, orgId, studentUserId, orgId, exam.class_id, exam.class_id]
+      );
+      if (!student) {
+        res.status(404).json({ error: 'Student is not enrolled in this examination class.' });
+        return;
+      }
+
+      const examSubjects = await queryAll<{
+        subject_id: number;
+        subject_name: string;
+        full_marks: number;
+        theory_full_marks: number | null;
+        practical_full_marks: number;
+        has_practical: number;
+      }>(
+        `SELECT es.subject_id, sub.name as subject_name, es.full_marks, es.theory_full_marks, es.practical_full_marks, es.has_practical
+         FROM examination_subjects es
+         JOIN subjects sub ON sub.id = es.subject_id
+         WHERE es.examination_id = ? AND es.organization_id = ?`,
+        [examinationId, orgId]
+      );
+      const subMap = new Map(examSubjects.map((s) => [Number(s.subject_id), s]));
+
+      const normalized: Array<{
+        subjectId: number;
+        obtained: number;
+        theoryMarks: number;
+        practicalMarks: number;
+        remarks: string;
+      }> = [];
+
+      for (const item of entries) {
+        const subjectId = Number(item.subjectId);
+        const cfg = subMap.get(subjectId);
+        if (!cfg) {
+          res.status(400).json({ error: `Subject ID ${subjectId} is not configured for this examination.` });
+          return;
+        }
+        if (isTeacherOnly) {
+          const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id), subjectId);
+          if (!assigned) {
+            res.status(403).json({ error: `Forbidden: You are not assigned to teach ${cfg.subject_name}.` });
+            return;
+          }
+        }
+
+        const fullMarks = Number(cfg.full_marks);
+        const hasPractical = Number(cfg.has_practical ?? 0) === 1;
+        const theoryMax = cfg.theory_full_marks !== null && cfg.theory_full_marks !== undefined
+          ? Number(cfg.theory_full_marks)
+          : fullMarks;
+        const practicalMax = Number(cfg.practical_full_marks ?? 0);
+        const remarks = sanitizeText(item.remarks, 200);
+
+        if (hasPractical && (item.theoryMarks !== undefined || item.practicalMarks !== undefined)) {
+          const theory = Number(item.theoryMarks ?? 0);
+          const practical = Number(item.practicalMarks ?? 0);
+          if (!Number.isFinite(theory) || theory < 0 || theory > theoryMax) {
+            res.status(400).json({ error: `Invalid theory marks for ${cfg.subject_name}. Must be between 0 and ${theoryMax}.` });
+            return;
+          }
+          if (!Number.isFinite(practical) || practical < 0 || practical > practicalMax) {
+            res.status(400).json({ error: `Invalid practical marks for ${cfg.subject_name}. Must be between 0 and ${practicalMax}.` });
+            return;
+          }
+          const obtained = Number((theory + practical).toFixed(2));
+          if (obtained > fullMarks) {
+            res.status(400).json({ error: `Combined marks for ${cfg.subject_name} cannot exceed ${fullMarks}.` });
+            return;
+          }
+          normalized.push({ subjectId, obtained, theoryMarks: theory, practicalMarks: practical, remarks });
+        } else {
+          const val = Number(item.obtainedMarks);
+          if (!Number.isFinite(val) || val < 0 || val > fullMarks) {
+            res.status(400).json({ error: `Invalid marks for ${cfg.subject_name} (${item.obtainedMarks}). Must be between 0 and ${fullMarks}.` });
+            return;
+          }
+          normalized.push({ subjectId, obtained: val, theoryMarks: val, practicalMarks: 0, remarks });
+        }
+      }
+
+      const corrId = crypto.randomUUID().slice(0, 12);
+
+      await withTransaction(async (tx) => {
+        for (const item of normalized) {
+          const prev = await queryOne<{ obtained_marks: number; source_type: string }>(
+            'SELECT obtained_marks, source_type FROM marks WHERE examination_id = ? AND subject_id = ? AND student_user_id = ?',
+            [examinationId, item.subjectId, studentUserId],
+            tx
+          );
+
+          const sourceType = prev?.source_type === 'online' ? 'online' : 'manual';
+          const reviewedBy = action === 'reviewed' || action === 'approved' ? req.user!.id : null;
+          const approvedBy = action === 'approved' ? req.user!.id : null;
+
+          await execSql(
+            `INSERT INTO marks (
+               organization_id, examination_id, subject_id, student_user_id,
+               obtained_marks, theory_marks, practical_marks, source_type, remarks,
+               status, entered_by_user_id, reviewed_by_user_id, approved_by_user_id, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+             ON CONFLICT(examination_id, subject_id, student_user_id) DO UPDATE SET
+               obtained_marks = excluded.obtained_marks,
+               theory_marks = excluded.theory_marks,
+               practical_marks = excluded.practical_marks,
+               source_type = CASE WHEN marks.source_type = 'online' AND marks.obtained_marks = excluded.obtained_marks THEN 'online' ELSE 'manual' END,
+               remarks = excluded.remarks,
+               status = excluded.status,
+               entered_by_user_id = excluded.entered_by_user_id,
+               reviewed_by_user_id = COALESCE(excluded.reviewed_by_user_id, marks.reviewed_by_user_id),
+               approved_by_user_id = COALESCE(excluded.approved_by_user_id, marks.approved_by_user_id),
+               updated_at = datetime('now')`,
+            [
+              orgId,
+              examinationId,
+              item.subjectId,
+              studentUserId,
+              item.obtained,
+              item.theoryMarks,
+              item.practicalMarks,
+              sourceType,
+              item.remarks,
+              action,
+              req.user!.id,
+              reviewedBy,
+              approvedBy,
+            ],
+            tx
+          );
+
+          if (!prev || Number(prev.obtained_marks) !== item.obtained) {
+            await logAuditEvent({
+              organizationId: orgId,
+              actor: req.user!,
+              actionType: prev ? 'UPDATE' : 'CREATE',
+              module: 'Examination',
+              entityType: 'Marks',
+              entityId: `exam:${examinationId}-stu:${studentUserId}-sub:${item.subjectId}`,
+              entityLabel: `${exam.name} · ${student.full_name}`,
+              fieldName: 'obtained_marks',
+              previousValue: prev ? prev.obtained_marks : null,
+              newValue: item.obtained,
+              reason: action === 'approved' ? 'Admin student-based marks approval' : action === 'submitted' ? 'Student-based marks submission' : 'Student-based draft marks saved',
+              correlationId: corrId,
+            }, tx);
+          }
+        }
+
+        if (action === 'submitted' && exam.approval_status === 'draft') {
+          await execSql("UPDATE examinations SET approval_status = 'submitted' WHERE id = ? AND organization_id = ?", [examinationId, orgId], tx);
+        }
+
+        const resultStage: 'draft' | 'approved' | 'published' =
+          action === 'approved' ? 'approved' : exam.approval_status === 'approved' ? 'approved' : 'draft';
+        await recalculateExamResults(orgId, examinationId, resultStage, tx);
+      });
+
+      res.json({
+        savedCount: normalized.length,
+        message:
+          action === 'approved'
+            ? `Saved and approved ${normalized.length} subject mark(s) for ${student.full_name}.`
+            : action === 'submitted'
+              ? `Submitted ${normalized.length} subject mark(s) for ${student.full_name} for review.`
+              : `Saved ${normalized.length} subject mark(s) as draft for ${student.full_name}.`,
+      });
+    } catch (err) {
+      console.error('Save student bulk marks failed:', err);
+      res.status(500).json({ error: 'Failed to save student marks.' });
+    }
+  });
+
   app.post('/api/org/examinations/:id/workflow', requireAuth, requireRole(ACADEMIC_ROLES), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
@@ -1857,7 +2349,11 @@ export function registerExamRoutes(app: Express): void {
       const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
       const classId = req.query.classId ? Number(req.query.classId) : null;
       const sectionId = req.query.sectionId ? Number(req.query.sectionId) : null;
-      const role = req.user!.primaryRole;
+      const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+      const isStaffViewer = STAFF_ROLES.some((r) => hasRole(req.user, r));
+      const isTeacherOnly = !isAcademicAdmin && hasRole(req.user, 'teacher');
+      const isGuardianOnly = !isStaffViewer && hasRole(req.user, 'guardian');
+      const isStudentOnly = !isStaffViewer && !isGuardianOnly && hasRole(req.user, 'student');
 
       let whereClause = 'WHERE r.organization_id = ?';
       const params: Array<string | number> = [orgId];
@@ -1879,15 +2375,15 @@ export function registerExamRoutes(app: Express): void {
         params.push(sectionId);
       }
 
-      if (role === 'student') {
+      if (isStudentOnly) {
         whereClause += " AND r.student_user_id = ? AND r.status = 'published' AND e.approval_status = 'published'";
         params.push(req.user!.id);
-      } else if (role === 'guardian') {
+      } else if (isGuardianOnly) {
         whereClause += ` AND r.status = 'published' AND e.approval_status = 'published' AND r.student_user_id IN (
           SELECT student_user_id FROM guardian_links WHERE guardian_user_id = ? AND organization_id = ? AND can_view_results = 1
         )`;
         params.push(req.user!.id, orgId);
-      } else if (role === 'teacher') {
+      } else if (isTeacherOnly) {
         whereClause += ` AND (
           EXISTS (SELECT 1 FROM classes c2 WHERE c2.id = e.class_id AND c2.teacher_id = ? AND c2.organization_id = r.organization_id)
           OR EXISTS (SELECT 1 FROM class_subjects cs WHERE cs.class_id = e.class_id AND cs.teacher_id = ? AND cs.organization_id = r.organization_id)
@@ -1936,7 +2432,7 @@ export function registerExamRoutes(app: Express): void {
       if (examIds.length > 0 && studentIds.length > 0) {
         const ePl = examIds.map(() => '?').join(',');
         const sPl = studentIds.map(() => '?').join(',');
-        const onlyPublishedMarks = role === 'student' || role === 'guardian' ? " AND m.status = 'published'" : '';
+        const onlyPublishedMarks = isStudentOnly || isGuardianOnly ? " AND m.status = 'published'" : '';
         const rows = await queryAll<Record<string, unknown>>(
           `SELECT
              m.examination_id, m.student_user_id, m.subject_id, m.obtained_marks,
@@ -1970,7 +2466,7 @@ export function registerExamRoutes(app: Express): void {
         }
       }
 
-      const revisions = ACADEMIC_ROLES.includes(role)
+      const revisions = isAcademicAdmin
         ? await queryAll(
             `SELECT rr.*, u.full_name as student_name, sub.name as subject_name, rev.full_name as revised_by_name, e.name as examination_name
              FROM result_revisions rr
@@ -2028,7 +2524,7 @@ export function registerExamRoutes(app: Express): void {
         return;
       }
 
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(exam.class_id));
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden: You are not assigned to this class.' });
@@ -2332,16 +2828,18 @@ export function registerExamRoutes(app: Express): void {
         return;
       }
 
-      const role = req.user!.primaryRole;
+      const isStaffViewer = STAFF_ROLES.some((r) => hasRole(req.user, r));
+      const isGuardianOnly = !isStaffViewer && hasRole(req.user, 'guardian');
+      const isStudentOnly = !isStaffViewer && !isGuardianOnly && hasRole(req.user, 'student');
       const settings = await getInstitutionSettings(orgId);
-      const publishedFilter = role === 'student' || role === 'guardian' ? "AND r.status = 'published'" : '';
+      const publishedFilter = isStudentOnly || isGuardianOnly ? "AND r.status = 'published'" : '';
 
       let studentFilter = '';
       const params: Array<string | number> = [orgId, sessionId, classId];
-      if (role === 'student') {
+      if (isStudentOnly) {
         studentFilter = 'AND r.student_user_id = ?';
         params.push(req.user!.id);
-      } else if (role === 'guardian') {
+      } else if (isGuardianOnly) {
         studentFilter = `AND r.student_user_id IN (
           SELECT student_user_id FROM guardian_links WHERE guardian_user_id = ? AND organization_id = ? AND can_view_results = 1
         )`;
@@ -2446,7 +2944,10 @@ export function registerExamRoutes(app: Express): void {
   app.get('/api/org/assignments', requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
-      const role = req.user!.primaryRole;
+      const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+      const isStaff = STAFF_ROLES.some((r) => hasRole(req.user, r));
+      const isTeacherOnly = !isAcademicAdmin && hasRole(req.user, 'teacher');
+      const isStudentOnly = !isStaff && hasRole(req.user, 'student');
       const classId = req.query.classId ? Number(req.query.classId) : null;
 
       let whereClause = 'WHERE a.organization_id = ?';
@@ -2457,7 +2958,7 @@ export function registerExamRoutes(app: Express): void {
         params.push(classId);
       }
 
-      if (role === 'student') {
+      if (isStudentOnly) {
         const sp = await queryOne<{ class_id: number | null }>('SELECT class_id FROM student_profiles WHERE user_id = ? AND organization_id = ?', [req.user!.id, orgId]);
         if (!sp?.class_id) {
           res.json({ assignments: [] });
@@ -2465,7 +2966,7 @@ export function registerExamRoutes(app: Express): void {
         }
         whereClause += " AND a.class_id = ? AND a.status = 'published'";
         params.push(sp.class_id);
-      } else if (role === 'teacher') {
+      } else if (isTeacherOnly) {
         whereClause += ` AND (a.teacher_user_id = ? OR EXISTS (
           SELECT 1 FROM class_subjects cs WHERE cs.class_id = a.class_id AND cs.subject_id = a.subject_id AND cs.teacher_id = ? AND cs.organization_id = a.organization_id
         ))`;
@@ -2486,7 +2987,7 @@ export function registerExamRoutes(app: Express): void {
         params
       );
 
-      if (role === 'student' && assignments.length > 0) {
+      if (isStudentOnly && assignments.length > 0) {
         const ids = assignments.map((a) => Number(a.id));
         const pl = ids.map(() => '?').join(',');
         const subs = await queryAll<Record<string, unknown>>(
@@ -2526,7 +3027,7 @@ export function registerExamRoutes(app: Express): void {
         return;
       }
 
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, classId, subjectId);
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden: You can only create assignments for your assigned classes and subjects.' });
@@ -2558,7 +3059,7 @@ export function registerExamRoutes(app: Express): void {
         res.status(404).json({ error: 'Assignment not found.' });
         return;
       }
-      if (req.user!.primaryRole === 'teacher' && Number(existing.teacher_user_id) !== req.user!.id) {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher') && Number(existing.teacher_user_id) !== req.user!.id) {
         res.status(403).json({ error: 'You can only delete your own assignments.' });
         return;
       }
@@ -2630,7 +3131,7 @@ export function registerExamRoutes(app: Express): void {
         res.status(404).json({ error: 'Assignment not found.' });
         return;
       }
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(assignment.class_id), Number(assignment.subject_id));
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden.' });
@@ -2675,7 +3176,7 @@ export function registerExamRoutes(app: Express): void {
         return;
       }
 
-      if (req.user!.primaryRole === 'teacher') {
+      if (!ACADEMIC_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'teacher')) {
         const assigned = await isTeacherAssignedToClassOrSubject(orgId, req.user!.id, Number(sub.class_id), Number(sub.subject_id));
         if (!assigned) {
           res.status(403).json({ error: 'Forbidden.' });

@@ -62,6 +62,36 @@ interface MarksSheetEntry {
   online_score: number | null;
 }
 
+interface StudentExamSubjectEntry {
+  subject_id: number;
+  subject_name: string;
+  subject_code: string;
+  full_marks: number;
+  pass_marks: number;
+  theory_full_marks: number | null;
+  practical_full_marks: number;
+  has_practical: number;
+  exam_date: string;
+  obtained_marks: number | null;
+  theory_marks: number | null;
+  practical_marks: number | null;
+  source_type: string;
+  remarks: string;
+  mark_status: string | null;
+  online_attempt_status: string | null;
+  online_score: number | null;
+}
+
+interface StudentExamRosterItem {
+  student_user_id: number;
+  full_name: string;
+  student_code: string;
+  login_user_id?: string;
+  roll_number: string;
+  section_id: number | null;
+  section_name: string | null;
+}
+
 interface RevisionRecord {
   id: number;
   examination_id: number;
@@ -145,7 +175,8 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
   // Online exam manager modal
   const [onlineExamTarget, setOnlineExamTarget] = useState<ExaminationRecord | null>(null);
 
-  // Marks entry state
+  // Marks entry state (Subject-Based & Student-Based)
+  const [markEntryMode, setMarkEntryMode] = useState<'subject' | 'student'>('subject');
   const [marksExamId, setMarksExamId] = useState('');
   const [marksSectionId, setMarksSectionId] = useState('');
   const [marksSubjectId, setMarksSubjectId] = useState('');
@@ -163,6 +194,16 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
   const [remarksInput, setRemarksInput] = useState<Record<number, string>>({});
   const [bulkMarksOpen, setBulkMarksOpen] = useState(false);
   const [bulkMarksAction, setBulkMarksAction] = useState<'draft' | 'submitted'>('draft');
+
+  // Student-Based Mark Entry state
+  const [studentRoster, setStudentRoster] = useState<StudentExamRosterItem[]>([]);
+  const [selectedStudentUserId, setSelectedStudentUserId] = useState('');
+  const [studentSubjectsSheet, setStudentSubjectsSheet] = useState<StudentExamSubjectEntry[]>([]);
+  const [stuMarksInput, setStuMarksInput] = useState<Record<number, string>>({});
+  const [stuTheoryInput, setStuTheoryInput] = useState<Record<number, string>>({});
+  const [stuPracticalInput, setStuPracticalInput] = useState<Record<number, string>>({});
+  const [stuRemarksInput, setStuRemarksInput] = useState<Record<number, string>>({});
+  const [loadingStudentSheet, setLoadingStudentSheet] = useState(false);
 
   // Results filter, report card preview & revision modal
   const [resultSessionFilter, setResultSessionFilter] = useState('');
@@ -193,7 +234,10 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     reason: '',
   });
 
-  const canAdminExam = ['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '');
+  const canAdminExam = Boolean(
+    user?.roles?.some((r) => ['org_owner', 'org_admin', 'academic_admin'].includes(r)) ||
+      ['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '')
+  );
 
   useEffect(() => {
     setView(initialView);
@@ -316,11 +360,95 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     }
   }, [marksExamId, marksSubjectId, marksSectionId, addToast]);
 
+  const loadExamStudentRoster = useCallback(async () => {
+    if (!marksExamId) {
+      setStudentRoster([]);
+      setSelectedStudentUserId('');
+      return;
+    }
+    try {
+      const qs = new URLSearchParams();
+      if (marksSectionId) qs.set('sectionId', marksSectionId);
+      const res = await apiFetch<{ students: StudentExamRosterItem[] }>(
+        `/api/org/examinations/${marksExamId}/students${qs.toString() ? `?${qs.toString()}` : ''}`
+      );
+      const list = res.students || [];
+      setStudentRoster(list);
+      setSelectedStudentUserId((prev) =>
+        prev && list.some((s) => String(s.student_user_id) === prev)
+          ? prev
+          : list[0]
+            ? String(list[0].student_user_id)
+            : ''
+      );
+    } catch (err) {
+      setStudentRoster([]);
+      setSelectedStudentUserId('');
+      addToast('error', 'Failed to load students', err instanceof ApiError ? err.message : undefined);
+    }
+  }, [marksExamId, marksSectionId, addToast]);
+
+  const loadStudentMarksSheet = useCallback(async () => {
+    if (!marksExamId || !selectedStudentUserId) {
+      setStudentSubjectsSheet([]);
+      return;
+    }
+    setLoadingStudentSheet(true);
+    try {
+      const qs = new URLSearchParams({
+        examinationId: marksExamId,
+        studentUserId: selectedStudentUserId,
+      });
+      const res = await apiFetch<{ subjects: StudentExamSubjectEntry[] }>(
+        `/api/org/marks-by-student?${qs.toString()}`
+      );
+      const subs = res.subjects || [];
+      setStudentSubjectsSheet(subs);
+      const initMarks: Record<number, string> = {};
+      const initTheo: Record<number, string> = {};
+      const initPrac: Record<number, string> = {};
+      const initRem: Record<number, string> = {};
+      for (const s of subs) {
+        const total = s.obtained_marks !== null && s.obtained_marks !== undefined ? String(s.obtained_marks) : '0';
+        const theo =
+          s.theory_marks !== null && s.theory_marks !== undefined
+            ? String(s.theory_marks)
+            : s.obtained_marks !== null && s.obtained_marks !== undefined
+              ? String(s.obtained_marks)
+              : '0';
+        const prac = s.practical_marks !== null && s.practical_marks !== undefined ? String(s.practical_marks) : '0';
+        initMarks[s.subject_id] = total;
+        initTheo[s.subject_id] = theo;
+        initPrac[s.subject_id] = prac;
+        initRem[s.subject_id] = s.remarks || '';
+      }
+      setStuMarksInput(initMarks);
+      setStuTheoryInput(initTheo);
+      setStuPracticalInput(initPrac);
+      setStuRemarksInput(initRem);
+    } catch (err) {
+      setStudentSubjectsSheet([]);
+      addToast('error', 'Failed to load student marks', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setLoadingStudentSheet(false);
+    }
+  }, [marksExamId, selectedStudentUserId, addToast]);
+
   useEffect(() => {
     if (view === 'marks') {
-      loadMarksSheet();
+      if (markEntryMode === 'subject') {
+        loadMarksSheet();
+      } else {
+        loadExamStudentRoster();
+      }
     }
-  }, [view, loadMarksSheet]);
+  }, [view, markEntryMode, loadMarksSheet, loadExamStudentRoster]);
+
+  useEffect(() => {
+    if (view === 'marks' && markEntryMode === 'student') {
+      loadStudentMarksSheet();
+    }
+  }, [view, markEntryMode, loadStudentMarksSheet]);
 
   const validateMarksRow = (studentUserId: number): string | null => {
     if (marksSubjectMeta.has_practical) {
@@ -344,7 +472,27 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     return null;
   };
 
+  const validateStudentSubjectRow = (sub: StudentExamSubjectEntry): string | null => {
+    const full = Number(sub.full_marks || 100);
+    if (Number(sub.has_practical || 0) === 1) {
+      const pracFull = Number(sub.practical_full_marks || 0);
+      const theoFull = Number(sub.theory_full_marks ?? full - pracFull);
+      const th = Number(stuTheoryInput[sub.subject_id] ?? 0);
+      const pr = Number(stuPracticalInput[sub.subject_id] ?? 0);
+      if (!Number.isFinite(th) || th < 0 || th > theoFull) return `Theory max ${theoFull}`;
+      if (!Number.isFinite(pr) || pr < 0 || pr > pracFull) return `Practical max ${pracFull}`;
+      if (th + pr > full) return `Total exceeds ${full}`;
+    } else {
+      const val = Number(stuMarksInput[sub.subject_id] ?? 0);
+      if (!Number.isFinite(val) || val < 0 || val > full) {
+        return `Must be 0–${full}`;
+      }
+    }
+    return null;
+  };
+
   const hasInvalidMarks = marksSheet.some((row) => validateMarksRow(row.student_user_id) !== null);
+  const hasInvalidStudentMarks = studentSubjectsSheet.some((sub) => validateStudentSubjectRow(sub) !== null);
 
   const handleSaveMarks = async (action: 'draft' | 'submitted' | 'approved') => {
     if (!marksExamId || !marksSubjectId) return;
@@ -387,6 +535,52 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
       await loadBase();
     } catch (err) {
       addToast('error', 'Failed to save marks', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveStudentMarks = async (action: 'draft' | 'submitted' | 'approved') => {
+    if (!marksExamId || !selectedStudentUserId || studentSubjectsSheet.length === 0) return;
+    if (hasInvalidStudentMarks) {
+      addToast('error', 'Invalid marks detected', 'Please ensure every subject mark stays within 0–100 limits.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const entries = studentSubjectsSheet.map((sub) => {
+        if (Number(sub.has_practical || 0) === 1) {
+          const th = Number(stuTheoryInput[sub.subject_id] ?? 0);
+          const pr = Number(stuPracticalInput[sub.subject_id] ?? 0);
+          return {
+            subjectId: sub.subject_id,
+            theoryMarks: th,
+            practicalMarks: pr,
+            obtainedMarks: Math.round((th + pr) * 100) / 100,
+            remarks: stuRemarksInput[sub.subject_id] || '',
+          };
+        }
+        return {
+          subjectId: sub.subject_id,
+          obtainedMarks: Number(stuMarksInput[sub.subject_id] ?? 0),
+          remarks: stuRemarksInput[sub.subject_id] || '',
+        };
+      });
+
+      const res = await apiFetch<{ message: string }>('/api/org/marks/student-bulk', {
+        method: 'POST',
+        body: JSON.stringify({
+          examinationId: Number(marksExamId),
+          studentUserId: Number(selectedStudentUserId),
+          action,
+          entries,
+        }),
+      });
+      addToast('success', 'Student marks saved', res.message);
+      await loadStudentMarksSheet();
+      await loadBase();
+    } catch (err) {
+      addToast('error', 'Failed to save student marks', err instanceof ApiError ? err.message : undefined);
     } finally {
       setSaving(false);
     }
@@ -751,279 +945,617 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
       {/* VIEW 2: UNIFIED MANUAL & ONLINE MARK ENTRY */}
       {view === 'marks' && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="grid sm:grid-cols-3 gap-4">
+          {/* Mark Entry Workflow Mode Switcher */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Examination</label>
-              <select
-                value={marksExamId ?? ''}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setMarksExamId(nextId);
-                  setMarksSectionId('');
-                  const found = exams.find((x) => String(x.id) === nextId);
-                  setMarksSubjectId(found?.subjects?.[0] ? String(found.subjects[0].subject_id) : '');
-                }}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">Select examination</option>
-                {exams.map((ex) => (
-                  <option key={ex.id} value={String(ex.id)}>
-                    {ex.name} — {ex.class_name} ({(ex.delivery_mode || 'offline').toUpperCase()} · {ex.approval_status})
-                  </option>
-                ))}
-              </select>
+              <h2 className="text-sm font-semibold text-slate-900">Examination Mark Entry</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Every subject is graded out of <span className="font-semibold text-slate-700">100 Full Marks</span>. Switch between Subject-Based and Student-Based entry at any time.
+              </p>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Section Filter (Optional)</label>
-              <select
-                value={marksSectionId}
-                onChange={(e) => setMarksSectionId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+            <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMarkEntryMode('subject')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  markEntryMode === 'subject'
+                    ? 'bg-blue-700 text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
               >
-                <option value="">All Sections</option>
-                {marksClassSections.map((sec) => (
-                  <option key={sec.id} value={String(sec.id)}>{sec.name}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
-              <select
-                value={marksSubjectId ?? ''}
-                onChange={(e) => setMarksSubjectId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                Subject-Based Mark Entry
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarkEntryMode('student')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  markEntryMode === 'student'
+                    ? 'bg-blue-700 text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
               >
-                <option value="">Select subject</option>
-                {(selectedMarksExam?.subjects || []).map((sub) => (
-                  <option key={sub.subject_id} value={String(sub.subject_id)}>
-                    {sub.subject_name} (Full: {sub.full_marks}, Pass: {sub.pass_marks}
-                    {sub.has_practical ? `, Th ${sub.theory_full_marks} + Pr ${sub.practical_full_marks}` : ''})
-                  </option>
-                ))}
-              </select>
+                Student-Based Mark Entry
+              </button>
             </div>
           </div>
 
-          {marksSheet.length === 0 ? (
-            <p className="text-sm text-slate-500 py-8 text-center">
-              Select an examination and subject assigned to you to record or review student marks.
-            </p>
-          ) : (
+          {markEntryMode === 'subject' ? (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-                <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-slate-900">
-                    Full Marks: {marksSubjectMeta.full_marks} · Pass Marks: {marksSubjectMeta.pass_marks}
-                  </span>
-                  {Boolean(marksSubjectMeta.has_practical) && (
-                    <span className="px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded font-mono">
-                      Theory Max {marksSubjectMeta.theory_full_marks} + Practical Max {marksSubjectMeta.practical_full_marks}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <CsvExportButton
-                    label="Export Marks Sheet CSV"
-                    filename={`marks-sheet-${marksExamId}-${marksSubjectId}.csv`}
-                    columns={[
-                      { header: 'student_code', accessor: (m) => m.student_code },
-                      { header: 'full_name', accessor: (m) => m.full_name },
-                      { header: 'roll_number', accessor: (m) => m.roll_number || '' },
-                      ...(marksSubjectMeta.has_practical
-                        ? [
-                            { header: 'theory_marks', accessor: (m: MarksSheetEntry) => theoryInput[m.student_user_id] ?? m.theory_marks ?? 0 },
-                            { header: 'practical_marks', accessor: (m: MarksSheetEntry) => practicalInput[m.student_user_id] ?? m.practical_marks ?? 0 },
-                          ]
-                        : []),
-                      { header: 'obtained_marks', accessor: (m) => marksInput[m.student_user_id] ?? m.obtained_marks ?? 0 },
-                      { header: 'remarks', accessor: (m) => remarksInput[m.student_user_id] ?? m.remarks ?? '' },
-                    ]}
-                    rows={marksSheet}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setBulkMarksOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
+              <div className="grid sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Examination</label>
+                  <select
+                    value={marksExamId ?? ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setMarksExamId(nextId);
+                      setMarksSectionId('');
+                      const found = exams.find((x) => String(x.id) === nextId);
+                      setMarksSubjectId(found?.subjects?.[0] ? String(found.subjects[0].subject_id) : '');
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Import Marks CSV</span>
-                  </button>
+                    <option value="">Select examination</option>
+                    {exams.map((ex) => (
+                      <option key={ex.id} value={String(ex.id)}>
+                        {ex.name} — {ex.class_name} ({(ex.delivery_mode || 'offline').toUpperCase()} · {ex.approval_status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Section Filter (Optional)</label>
+                  <select
+                    value={marksSectionId}
+                    onChange={(e) => setMarksSectionId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">All Sections</option>
+                    {marksClassSections.map((sec) => (
+                      <option key={sec.id} value={String(sec.id)}>{sec.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+                  <select
+                    value={marksSubjectId ?? ''}
+                    onChange={(e) => setMarksSubjectId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Select subject</option>
+                    {(selectedMarksExam?.subjects || []).map((sub) => (
+                      <option key={sub.subject_id} value={String(sub.subject_id)}>
+                        {sub.subject_name} (Full: {sub.full_marks}, Pass: {sub.pass_marks}
+                        {sub.has_practical ? `, Th ${sub.theory_full_marks} + Pr ${sub.practical_full_marks}` : ''})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
-              <div className="overflow-x-auto border border-slate-200 rounded-md">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                      <th className="px-4 py-2.5">Roll / ID</th>
-                      <th className="px-4 py-2.5">Student Name</th>
-                      {marksSubjectMeta.has_practical ? (
-                        <>
-                          <th className="px-4 py-2.5">Theory (Max {marksSubjectMeta.theory_full_marks})</th>
-                          <th className="px-4 py-2.5">Practical (Max {marksSubjectMeta.practical_full_marks})</th>
-                          <th className="px-4 py-2.5">Total ({marksSubjectMeta.full_marks})</th>
-                        </>
-                      ) : (
-                        <th className="px-4 py-2.5">Obtained (Max {marksSubjectMeta.full_marks})</th>
+              {marksSheet.length === 0 ? (
+                <p className="text-sm text-slate-500 py-8 text-center">
+                  Select an examination and subject assigned to you to record or review student marks.
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-slate-900">
+                        Full Marks: {marksSubjectMeta.full_marks} · Pass Marks: {marksSubjectMeta.pass_marks}
+                      </span>
+                      {Boolean(marksSubjectMeta.has_practical) && (
+                        <span className="px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded font-mono">
+                          Theory Max {marksSubjectMeta.theory_full_marks} + Practical Max {marksSubjectMeta.practical_full_marks}
+                        </span>
                       )}
-                      <th className="px-4 py-2.5">Remarks</th>
-                      <th className="px-4 py-2.5">Source &amp; Stage</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {marksSheet.map((row) => {
-                      const errMsg = validateMarksRow(row.student_user_id);
-                      const computedTotal = marksSubjectMeta.has_practical
-                        ? Math.round(
-                            (Number(theoryInput[row.student_user_id] ?? 0) +
-                              Number(practicalInput[row.student_user_id] ?? 0)) *
-                              100
-                          ) / 100
-                        : Number(marksInput[row.student_user_id] ?? 0);
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CsvExportButton
+                        label="Export Marks Sheet CSV"
+                        filename={`marks-sheet-${marksExamId}-${marksSubjectId}.csv`}
+                        columns={[
+                          { header: 'student_code', accessor: (m) => m.student_code },
+                          { header: 'full_name', accessor: (m) => m.full_name },
+                          { header: 'roll_number', accessor: (m) => m.roll_number || '' },
+                          ...(marksSubjectMeta.has_practical
+                            ? [
+                                { header: 'theory_marks', accessor: (m: MarksSheetEntry) => theoryInput[m.student_user_id] ?? m.theory_marks ?? 0 },
+                                { header: 'practical_marks', accessor: (m: MarksSheetEntry) => practicalInput[m.student_user_id] ?? m.practical_marks ?? 0 },
+                              ]
+                            : []),
+                          { header: 'obtained_marks', accessor: (m) => marksInput[m.student_user_id] ?? m.obtained_marks ?? 0 },
+                          { header: 'remarks', accessor: (m) => remarksInput[m.student_user_id] ?? m.remarks ?? '' },
+                        ]}
+                        rows={marksSheet}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setBulkMarksOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Import Marks CSV</span>
+                      </button>
+                    </div>
+                  </div>
 
-                      return (
-                        <tr key={row.student_user_id} className={errMsg ? 'bg-rose-50/40' : undefined}>
-                          <td className="px-4 py-2 font-mono text-xs text-slate-600">
-                            {row.roll_number || '—'} · {row.student_code}
-                            {row.section_name ? <span className="block text-slate-400">Sec {row.section_name}</span> : null}
-                          </td>
-                          <td className="px-4 py-2 font-medium text-slate-900">{row.full_name}</td>
-
+                  <div className="overflow-x-auto border border-slate-200 rounded-md">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                          <th className="px-4 py-2.5">Roll / ID</th>
+                          <th className="px-4 py-2.5">Student Name</th>
                           {marksSubjectMeta.has_practical ? (
                             <>
-                              <td className="px-4 py-2">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={marksSubjectMeta.theory_full_marks}
-                                  step="0.5"
-                                  value={theoryInput[row.student_user_id] ?? '0'}
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    setTheoryInput((prev) => ({ ...prev, [row.student_user_id]: v }));
-                                    const pr = Number(practicalInput[row.student_user_id] ?? 0);
-                                    setMarksInput((prev) => ({
-                                      ...prev,
-                                      [row.student_user_id]: String(Math.round((Number(v || 0) + pr) * 100) / 100),
-                                    }));
-                                  }}
-                                  className="w-24 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
-                                />
-                              </td>
-                              <td className="px-4 py-2">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={marksSubjectMeta.practical_full_marks}
-                                  step="0.5"
-                                  value={practicalInput[row.student_user_id] ?? '0'}
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    setPracticalInput((prev) => ({ ...prev, [row.student_user_id]: v }));
-                                    const th = Number(theoryInput[row.student_user_id] ?? 0);
-                                    setMarksInput((prev) => ({
-                                      ...prev,
-                                      [row.student_user_id]: String(Math.round((th + Number(v || 0)) * 100) / 100),
-                                    }));
-                                  }}
-                                  className="w-24 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
-                                />
-                              </td>
-                              <td className="px-4 py-2 font-mono font-semibold tabular-nums">
-                                <span className={errMsg ? 'text-rose-700' : 'text-slate-900'}>{computedTotal}</span>
-                                {errMsg && <span className="block text-[11px] font-sans text-rose-600">{errMsg}</span>}
-                              </td>
+                              <th className="px-4 py-2.5">Theory (Max {marksSubjectMeta.theory_full_marks})</th>
+                              <th className="px-4 py-2.5">Practical (Max {marksSubjectMeta.practical_full_marks})</th>
+                              <th className="px-4 py-2.5">Total ({marksSubjectMeta.full_marks})</th>
                             </>
                           ) : (
-                            <td className="px-4 py-2">
-                              <input
-                                type="number"
-                                min={0}
-                                max={marksSubjectMeta.full_marks}
-                                step="0.5"
-                                value={marksInput[row.student_user_id] ?? '0'}
-                                onChange={(e) =>
-                                  setMarksInput((prev) => ({ ...prev, [row.student_user_id]: e.target.value }))
-                                }
-                                className={`w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums border rounded-md ${
-                                  errMsg ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300'
-                                }`}
-                              />
-                              {errMsg && <p className="text-[11px] text-rose-600 mt-0.5">{errMsg}</p>}
-                            </td>
+                            <th className="px-4 py-2.5">Obtained (Max {marksSubjectMeta.full_marks})</th>
                           )}
-
-                          <td className="px-4 py-2">
-                            <input
-                              type="text"
-                              placeholder="Optional note"
-                              value={remarksInput[row.student_user_id] ?? ''}
-                              onChange={(e) =>
-                                setRemarksInput((prev) => ({ ...prev, [row.student_user_id]: e.target.value }))
-                              }
-                              className="w-36 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
-                            />
-                          </td>
-                          <td className="px-4 py-2">
-                            <div className="flex flex-col gap-1">
-                              <div className="flex items-center gap-1.5">
-                                <StatusText status={row.mark_status || 'draft'} />
-                                <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase bg-slate-100 text-slate-600 rounded">
-                                  {row.source_type || 'manual'}
-                                </span>
-                              </div>
-                              {row.online_attempt_status && (
-                                <span className="text-[11px] text-indigo-700 font-mono">
-                                  Online: {row.online_score} ({row.online_attempt_status})
-                                </span>
-                              )}
-                            </div>
-                          </td>
+                          <th className="px-4 py-2.5">Remarks</th>
+                          <th className="px-4 py-2.5">Source &amp; Stage</th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {marksSheet.map((row) => {
+                          const errMsg = validateMarksRow(row.student_user_id);
+                          const computedTotal = marksSubjectMeta.has_practical
+                            ? Math.round(
+                                (Number(theoryInput[row.student_user_id] ?? 0) +
+                                  Number(practicalInput[row.student_user_id] ?? 0)) *
+                                  100
+                              ) / 100
+                            : Number(marksInput[row.student_user_id] ?? 0);
 
-              {hasInvalidMarks && (
-                <div className="flex items-center gap-2 px-3 py-2 bg-rose-50 border border-rose-200 rounded-md text-xs text-rose-800">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>One or more mark entries exceed the configured full marks. Fix highlighted entries before saving.</span>
-                </div>
+                          return (
+                            <tr key={row.student_user_id} className={errMsg ? 'bg-rose-50/40' : undefined}>
+                              <td className="px-4 py-2 font-mono text-xs text-slate-600">
+                                {row.roll_number || '—'} · {row.student_code}
+                                {row.section_name ? <span className="block text-slate-400">Sec {row.section_name}</span> : null}
+                              </td>
+                              <td className="px-4 py-2 font-medium text-slate-900">{row.full_name}</td>
+
+                              {marksSubjectMeta.has_practical ? (
+                                <>
+                                  <td className="px-4 py-2">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={marksSubjectMeta.theory_full_marks}
+                                      step="0.5"
+                                      value={theoryInput[row.student_user_id] ?? '0'}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setTheoryInput((prev) => ({ ...prev, [row.student_user_id]: v }));
+                                        const pr = Number(practicalInput[row.student_user_id] ?? 0);
+                                        setMarksInput((prev) => ({
+                                          ...prev,
+                                          [row.student_user_id]: String(Math.round((Number(v || 0) + pr) * 100) / 100),
+                                        }));
+                                      }}
+                                      className="w-24 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                                    />
+                                  </td>
+                                  <td className="px-4 py-2">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={marksSubjectMeta.practical_full_marks}
+                                      step="0.5"
+                                      value={practicalInput[row.student_user_id] ?? '0'}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setPracticalInput((prev) => ({ ...prev, [row.student_user_id]: v }));
+                                        const th = Number(theoryInput[row.student_user_id] ?? 0);
+                                        setMarksInput((prev) => ({
+                                          ...prev,
+                                          [row.student_user_id]: String(Math.round((th + Number(v || 0)) * 100) / 100),
+                                        }));
+                                      }}
+                                      className="w-24 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                                    />
+                                  </td>
+                                  <td className="px-4 py-2 font-mono font-semibold tabular-nums">
+                                    <span className={errMsg ? 'text-rose-700' : 'text-slate-900'}>{computedTotal}</span>
+                                    {errMsg && <span className="block text-[11px] font-sans text-rose-600">{errMsg}</span>}
+                                  </td>
+                                </>
+                              ) : (
+                                <td className="px-4 py-2">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={marksSubjectMeta.full_marks}
+                                    step="0.5"
+                                    value={marksInput[row.student_user_id] ?? '0'}
+                                    onChange={(e) =>
+                                      setMarksInput((prev) => ({ ...prev, [row.student_user_id]: e.target.value }))
+                                    }
+                                    className={`w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums border rounded-md ${
+                                      errMsg ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300'
+                                    }`}
+                                  />
+                                  {errMsg && <p className="text-[11px] text-rose-600 mt-0.5">{errMsg}</p>}
+                                </td>
+                              )}
+
+                              <td className="px-4 py-2">
+                                <input
+                                  type="text"
+                                  placeholder="Optional note"
+                                  value={remarksInput[row.student_user_id] ?? ''}
+                                  onChange={(e) =>
+                                    setRemarksInput((prev) => ({ ...prev, [row.student_user_id]: e.target.value }))
+                                  }
+                                  className="w-36 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                                />
+                              </td>
+                              <td className="px-4 py-2">
+                                <div className="flex flex-col gap-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <StatusText status={row.mark_status || 'draft'} />
+                                    <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase bg-slate-100 text-slate-600 rounded">
+                                      {row.source_type || 'manual'}
+                                    </span>
+                                  </div>
+                                  {row.online_attempt_status && (
+                                    <span className="text-[11px] text-indigo-700 font-mono">
+                                      Online: {row.online_score} ({row.online_attempt_status})
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {hasInvalidMarks && (
+                    <div className="flex items-center gap-2 px-3 py-2 bg-rose-50 border border-rose-200 rounded-md text-xs text-rose-800">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>One or more mark entries exceed the configured full marks. Fix highlighted entries before saving.</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      disabled={saving || hasInvalidMarks}
+                      onClick={() => handleSaveMarks('draft')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 cursor-pointer"
+                    >
+                      <ClipboardEdit className="w-3.5 h-3.5" />
+                      <span>{t('exams.saveMarksButton', 'Save Draft Marks')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving || hasInvalidMarks}
+                      onClick={() => handleSaveMarks('submitted')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 cursor-pointer"
+                    >
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                      <span>Submit for Review</span>
+                    </button>
+                    {canAdminExam && (
+                      <button
+                        type="button"
+                        disabled={saving || hasInvalidMarks}
+                        onClick={() => handleSaveMarks('approved')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Approve Marks</span>
+                      </button>
+                    )}
+                  </div>
+                </>
               )}
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={saving || hasInvalidMarks}
-                  onClick={() => handleSaveMarks('draft')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 cursor-pointer"
-                >
-                  <ClipboardEdit className="w-3.5 h-3.5" />
-                  <span>{t('exams.saveMarksButton', 'Save Draft Marks')}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving || hasInvalidMarks}
-                  onClick={() => handleSaveMarks('submitted')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 cursor-pointer"
-                >
-                  <FileCheck2 className="w-3.5 h-3.5" />
-                  <span>Submit for Review</span>
-                </button>
-                {canAdminExam && (
-                  <button
-                    type="button"
-                    disabled={saving || hasInvalidMarks}
-                    onClick={() => handleSaveMarks('approved')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+            </>
+          ) : (
+            <>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">1. Examination</label>
+                  <select
+                    value={marksExamId ?? ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setMarksExamId(nextId);
+                      setMarksSectionId('');
+                      setSelectedStudentUserId('');
+                      const found = exams.find((x) => String(x.id) === nextId);
+                      setMarksSubjectId(found?.subjects?.[0] ? String(found.subjects[0].subject_id) : '');
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Approve Marks</span>
-                  </button>
-                )}
+                    <option value="">Select examination</option>
+                    {exams.map((ex) => (
+                      <option key={ex.id} value={String(ex.id)}>
+                        {ex.name} — {ex.class_name} ({ex.approval_status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">2. Class</label>
+                  <select
+                    value={selectedMarksExam ? String(selectedMarksExam.class_id) : ''}
+                    onChange={(e) => {
+                      const clsId = e.target.value;
+                      const matchingExam = exams.find((x) => String(x.class_id) === clsId);
+                      if (matchingExam) {
+                        setMarksExamId(String(matchingExam.id));
+                        setMarksSectionId('');
+                        setSelectedStudentUserId('');
+                        setMarksSubjectId(matchingExam.subjects?.[0] ? String(matchingExam.subjects[0].subject_id) : '');
+                      } else {
+                        setMarksExamId('');
+                        setStudentRoster([]);
+                        setSelectedStudentUserId('');
+                        setStudentSubjectsSheet([]);
+                        addToast('info', 'No examination for selected class', 'Create an examination for that class first.');
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Select class</option>
+                    {classes.map((c) => (
+                      <option key={c.id} value={String(c.id)}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Section Filter (Optional)</label>
+                  <select
+                    value={marksSectionId}
+                    onChange={(e) => setMarksSectionId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">All Sections</option>
+                    {marksClassSections.map((sec) => (
+                      <option key={sec.id} value={String(sec.id)}>{sec.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">3. Individual Student</label>
+                  <select
+                    value={selectedStudentUserId}
+                    onChange={(e) => setSelectedStudentUserId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Select student</option>
+                    {studentRoster.map((st) => (
+                      <option key={st.student_user_id} value={String(st.student_user_id)}>
+                        {st.roll_number ? `Roll ${st.roll_number} · ` : ''}{st.full_name} ({st.student_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+
+              {loadingStudentSheet ? (
+                <div className="h-44 bg-slate-50 border border-slate-200 rounded-md animate-pulse" />
+              ) : !marksExamId || !selectedStudentUserId ? (
+                <p className="text-sm text-slate-500 py-8 text-center">
+                  Select an examination, class, and individual student to enter marks across all subjects on a single sheet.
+                </p>
+              ) : studentSubjectsSheet.length === 0 ? (
+                <p className="text-sm text-slate-500 py-8 text-center">
+                  No subjects are configured (or assigned to you) for this examination yet. Add subjects in the Examination tab first.
+                </p>
+              ) : (
+                <>
+                  {(() => {
+                    const activeStudent = studentRoster.find((s) => String(s.student_user_id) === selectedStudentUserId);
+                    const totalFull = studentSubjectsSheet.reduce((acc, s) => acc + Number(s.full_marks || 100), 0);
+                    const totalObtained = studentSubjectsSheet.reduce((acc, s) => {
+                      if (Number(s.has_practical || 0) === 1) {
+                        return acc + Number(stuTheoryInput[s.subject_id] ?? 0) + Number(stuPracticalInput[s.subject_id] ?? 0);
+                      }
+                      return acc + Number(stuMarksInput[s.subject_id] ?? 0);
+                    }, 0);
+                    const pct = totalFull > 0 ? ((totalObtained / totalFull) * 100).toFixed(1) : '0.0';
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-4 py-2.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 text-slate-700">
+                          <span className="font-semibold text-slate-900">{activeStudent?.full_name}</span>
+                          <span className="font-mono text-slate-500">ID: {activeStudent?.student_code}</span>
+                          {activeStudent?.roll_number && (
+                            <span className="font-mono text-slate-500">Roll: {activeStudent.roll_number}</span>
+                          )}
+                          {activeStudent?.section_name && (
+                            <span className="text-slate-500">Section: {activeStudent.section_name}</span>
+                          )}
+                        </div>
+                        <div className="font-mono font-semibold text-slate-900 tabular-nums">
+                          Total: {Math.round(totalObtained * 100) / 100} / {totalFull} ({pct}%)
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-md">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                          <th className="px-4 py-2.5">Subject</th>
+                          <th className="px-4 py-2.5 text-right">Full Marks</th>
+                          <th className="px-4 py-2.5 text-right">Pass Marks</th>
+                          <th className="px-4 py-2.5">Obtained Marks</th>
+                          <th className="px-4 py-2.5">Remarks</th>
+                          <th className="px-4 py-2.5">Source &amp; Stage</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {studentSubjectsSheet.map((sub) => {
+                          const errMsg = validateStudentSubjectRow(sub);
+                          const hasPrac = Number(sub.has_practical || 0) === 1;
+                          const full = Number(sub.full_marks || 100);
+                          const pracMax = Number(sub.practical_full_marks || 0);
+                          const theoMax = Number(sub.theory_full_marks ?? full - pracMax);
+                          const totalVal = hasPrac
+                            ? Math.round((Number(stuTheoryInput[sub.subject_id] ?? 0) + Number(stuPracticalInput[sub.subject_id] ?? 0)) * 100) / 100
+                            : Number(stuMarksInput[sub.subject_id] ?? 0);
+
+                          return (
+                            <tr key={sub.subject_id} className={errMsg ? 'bg-rose-50/40' : undefined}>
+                              <td className="px-4 py-2.5">
+                                <p className="font-medium text-slate-900">{sub.subject_name}</p>
+                                <p className="text-[11px] font-mono text-slate-500">
+                                  {sub.subject_code}
+                                  {hasPrac ? ` · Th ${theoMax} + Pr ${pracMax}` : ''}
+                                </p>
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-700 tabular-nums">
+                                {full}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-mono text-slate-500 tabular-nums">
+                                {sub.pass_marks}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                {hasPrac ? (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <div className="flex items-center gap-1">
+                                      <span className="text-[11px] text-slate-500">Th:</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={theoMax}
+                                        step="0.5"
+                                        value={stuTheoryInput[sub.subject_id] ?? '0'}
+                                        onChange={(e) => {
+                                          const v = e.target.value;
+                                          setStuTheoryInput((prev) => ({ ...prev, [sub.subject_id]: v }));
+                                          const pr = Number(stuPracticalInput[sub.subject_id] ?? 0);
+                                          setStuMarksInput((prev) => ({
+                                            ...prev,
+                                            [sub.subject_id]: String(Math.round((Number(v || 0) + pr) * 100) / 100),
+                                          }));
+                                        }}
+                                        className="w-20 px-2 py-1 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <span className="text-[11px] text-slate-500">Pr:</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={pracMax}
+                                        step="0.5"
+                                        value={stuPracticalInput[sub.subject_id] ?? '0'}
+                                        onChange={(e) => {
+                                          const v = e.target.value;
+                                          setStuPracticalInput((prev) => ({ ...prev, [sub.subject_id]: v }));
+                                          const th = Number(stuTheoryInput[sub.subject_id] ?? 0);
+                                          setStuMarksInput((prev) => ({
+                                            ...prev,
+                                            [sub.subject_id]: String(Math.round((th + Number(v || 0)) * 100) / 100),
+                                          }));
+                                        }}
+                                        className="w-20 px-2 py-1 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+                                      />
+                                    </div>
+                                    <span className={`font-mono text-xs font-semibold ${errMsg ? 'text-rose-700' : 'text-slate-700'}`}>
+                                      = {totalVal}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={full}
+                                    step="0.5"
+                                    value={stuMarksInput[sub.subject_id] ?? '0'}
+                                    onChange={(e) =>
+                                      setStuMarksInput((prev) => ({ ...prev, [sub.subject_id]: e.target.value }))
+                                    }
+                                    className={`w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums border rounded-md ${
+                                      errMsg ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300'
+                                    }`}
+                                  />
+                                )}
+                                {errMsg && <p className="text-[11px] text-rose-600 mt-0.5">{errMsg}</p>}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <input
+                                  type="text"
+                                  placeholder="Optional note"
+                                  value={stuRemarksInput[sub.subject_id] ?? ''}
+                                  onChange={(e) =>
+                                    setStuRemarksInput((prev) => ({ ...prev, [sub.subject_id]: e.target.value }))
+                                  }
+                                  className="w-36 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                                />
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <div className="flex flex-col gap-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <StatusText status={sub.mark_status || 'draft'} />
+                                    <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase bg-slate-100 text-slate-600 rounded">
+                                      {sub.source_type || 'manual'}
+                                    </span>
+                                  </div>
+                                  {sub.online_attempt_status && (
+                                    <span className="text-[11px] text-indigo-700 font-mono">
+                                      Online: {sub.online_score} ({sub.online_attempt_status})
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {hasInvalidStudentMarks && (
+                    <div className="flex items-center gap-2 px-3 py-2 bg-rose-50 border border-rose-200 rounded-md text-xs text-rose-800">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>One or more subject mark entries exceed Full Marks (100). Fix highlighted entries before saving.</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      disabled={saving || hasInvalidStudentMarks}
+                      onClick={() => handleSaveStudentMarks('draft')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 cursor-pointer"
+                    >
+                      <ClipboardEdit className="w-3.5 h-3.5" />
+                      <span>Save All Marks (Draft)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving || hasInvalidStudentMarks}
+                      onClick={() => handleSaveStudentMarks('submitted')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 cursor-pointer"
+                    >
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                      <span>Submit All Marks for Review</span>
+                    </button>
+                    {canAdminExam && (
+                      <button
+                        type="button"
+                        disabled={saving || hasInvalidStudentMarks}
+                        onClick={() => handleSaveStudentMarks('approved')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Approve All Marks</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>
@@ -1633,7 +2165,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
         </form>
       </Modal>
 
-      {/* Configure Exam Subject Modal */}
+      {/* Configure Exam Subject Modal (Standard 100 Full Marks per Subject) */}
       <Modal
         open={Boolean(examSubjTarget)}
         onClose={() => setExamSubjTarget(null)}
@@ -1644,19 +2176,22 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
           onSubmit={async (e) => {
             e.preventDefault();
             if (!examSubjTarget) return;
+            const theoryVal = Number(examSubjForm.theoryFullMarks || 0);
+            const pracVal = Number(examSubjForm.practicalFullMarks || 0);
+            if (examSubjForm.hasPractical && theoryVal + pracVal !== 100) {
+              addToast('error', 'Full Marks must equal 100', 'Theory Full Marks + Practical Full Marks must equal 100.');
+              return;
+            }
             setSaving(true);
             try {
-              const theoryVal = Number(examSubjForm.theoryFullMarks || 0);
-              const pracVal = Number(examSubjForm.practicalFullMarks || 0);
-              const fullMarks = examSubjForm.hasPractical ? theoryVal + pracVal : Number(examSubjForm.fullMarks);
               await apiFetch(`/api/org/examinations/${examSubjTarget.id}/subjects`, {
                 method: 'POST',
                 body: JSON.stringify({
                   subjectId: Number(examSubjForm.subjectId),
-                  fullMarks,
+                  fullMarks: 100,
                   passMarks: Number(examSubjForm.passMarks),
                   hasPractical: examSubjForm.hasPractical,
-                  theoryFullMarks: examSubjForm.hasPractical ? theoryVal : fullMarks,
+                  theoryFullMarks: examSubjForm.hasPractical ? theoryVal : 100,
                   practicalFullMarks: examSubjForm.hasPractical ? pracVal : 0,
                   examDate: examSubjForm.examDate,
                 }),
@@ -1695,56 +2230,76 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
               onChange={(e) => setExamSubjForm({ ...examSubjForm, hasPractical: e.target.checked })}
               className="w-4 h-4 rounded"
             />
-            <span>Split Marks into Theory + Practical / Additional</span>
+            <span>Split Marks into Theory + Practical / Additional (Total = 100)</span>
           </label>
 
           {examSubjForm.hasPractical ? (
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Theory Full</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  value={examSubjForm.theoryFullMarks}
-                  onChange={(e) => setExamSubjForm({ ...examSubjForm, theoryFullMarks: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
-                />
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Theory Full</label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={99}
+                    value={examSubjForm.theoryFullMarks}
+                    onChange={(e) => {
+                      const th = Number(e.target.value || 0);
+                      setExamSubjForm({
+                        ...examSubjForm,
+                        theoryFullMarks: e.target.value,
+                        practicalFullMarks: Number.isFinite(th) && th >= 0 && th <= 100 ? String(100 - th) : examSubjForm.practicalFullMarks,
+                      });
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Practical Full</label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={99}
+                    value={examSubjForm.practicalFullMarks}
+                    onChange={(e) => {
+                      const pr = Number(e.target.value || 0);
+                      setExamSubjForm({
+                        ...examSubjForm,
+                        practicalFullMarks: e.target.value,
+                        theoryFullMarks: Number.isFinite(pr) && pr >= 0 && pr <= 100 ? String(100 - pr) : examSubjForm.theoryFullMarks,
+                      });
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Pass Marks</label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    max={100}
+                    value={examSubjForm.passMarks}
+                    onChange={(e) => setExamSubjForm({ ...examSubjForm, passMarks: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Practical Full</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  value={examSubjForm.practicalFullMarks}
-                  onChange={(e) => setExamSubjForm({ ...examSubjForm, practicalFullMarks: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Pass Marks</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  value={examSubjForm.passMarks}
-                  onChange={(e) => setExamSubjForm({ ...examSubjForm, passMarks: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
-                />
-              </div>
+              {Number(examSubjForm.theoryFullMarks || 0) + Number(examSubjForm.practicalFullMarks || 0) !== 100 && (
+                <p className="text-xs text-rose-600">Theory + Practical marks must equal 100.</p>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks (Fixed)</label>
                 <input
                   type="number"
-                  required
-                  min={1}
-                  value={examSubjForm.fullMarks}
-                  onChange={(e) => setExamSubjForm({ ...examSubjForm, fullMarks: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                  readOnly
+                  value="100"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-slate-100 text-slate-700 font-mono tabular-nums"
                 />
               </div>
               <div>
@@ -1752,7 +2307,8 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 <input
                   type="number"
                   required
-                  min={1}
+                  min={0}
+                  max={100}
                   value={examSubjForm.passMarks}
                   onChange={(e) => setExamSubjForm({ ...examSubjForm, passMarks: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"

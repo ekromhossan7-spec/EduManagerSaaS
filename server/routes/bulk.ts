@@ -4,6 +4,7 @@ import { ensureInstitutionDefaults, execSql, queryAll, queryOne, withTransaction
 import {
   ACADEMIC_ROLES,
   FINANCE_ROLES,
+  hasRole,
   hashPassword,
   logActivity,
   logAuditEvent,
@@ -18,6 +19,10 @@ import {
   addDaysToIsoDate,
   checkOrgUserLimit,
   generateOrgCode,
+  generateTemporaryPassword,
+  generateUniqueNumericOrgCode,
+  generateUniqueStudentCode,
+  generateUniqueStudentLoginUserId,
   getTodayIsoDate,
   isValidEmail,
   sanitizeText,
@@ -48,18 +53,23 @@ export function registerBulkRoutes(app: Express): void {
         }
 
         const parsed = parseCsvText(csvText, 2000);
-        const classes = await queryAll<{ id: number; code: string; name: string }>(
-          'SELECT id, code, name FROM classes WHERE organization_id = ?',
-          [orgId]
-        );
+        const [classes, existingUsers, existingCodes] = await Promise.all([
+          queryAll<{ id: number; code: string; name: string }>(
+            'SELECT id, code, name FROM classes WHERE organization_id = ?',
+            [orgId]
+          ),
+          queryAll<{ email: string }>(
+            'SELECT email FROM users WHERE email IS NOT NULL AND COALESCE(is_deleted, 0) = 0'
+          ),
+          queryAll<{ student_code: string }>(
+            'SELECT sp.student_code FROM student_profiles sp JOIN users u ON u.id = sp.user_id WHERE sp.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0',
+            [orgId]
+          ),
+        ]);
         const classByCode = new Map(classes.map((c) => [c.code.toUpperCase(), Number(c.id)]));
         const classByName = new Map(classes.map((c) => [c.name.toLowerCase(), Number(c.id)]));
-
-        const existingUsers = await queryAll<{ email: string }>(
-          'SELECT email FROM users WHERE organization_id = ?',
-          [orgId]
-        );
-        const existingEmails = new Set(existingUsers.map((u) => u.email.toLowerCase()));
+        const existingEmails = new Set(existingUsers.map((u) => String(u.email).toLowerCase()));
+        const existingStudentCodes = new Set(existingCodes.map((s) => String(s.student_code)));
 
         let validCount = 0;
         let errorCount = 0;
@@ -74,6 +84,7 @@ export function registerBulkRoutes(app: Express): void {
         }> = [];
 
         const seenEmails = new Set<string>();
+        const seenCodes = new Set<string>();
 
         for (let idx = 0; idx < parsed.rows.length; idx++) {
           const rowNum = idx + 2;
@@ -86,9 +97,16 @@ export function registerBulkRoutes(app: Express): void {
 
           const errors: string[] = [];
           if (!fullName || fullName.length < 2) errors.push('Missing/invalid full name');
-          if (!isValidEmail(email)) errors.push('Invalid email');
-          else if (existingEmails.has(email) || seenEmails.has(email)) errors.push('Email already exists');
-          else seenEmails.add(email);
+          if (email) {
+            if (!isValidEmail(email)) errors.push('Invalid email');
+            else if (existingEmails.has(email) || seenEmails.has(email)) errors.push('Email already exists');
+            else seenEmails.add(email);
+          }
+          if (studentCode) {
+            if (!/^\d+$/.test(studentCode)) errors.push('Student ID must be numeric digits only');
+            else if (existingStudentCodes.has(studentCode) || seenCodes.has(studentCode)) errors.push('Student ID already exists');
+            else seenCodes.add(studentCode);
+          }
 
           let classId: number | null = null;
           if (clsCode) {
@@ -132,10 +150,10 @@ export function registerBulkRoutes(app: Express): void {
         const orgId = req.user!.organizationId!;
         const kind = sanitizeText(req.body?.kind, 20) || 'student';
         const csvText = typeof req.body?.csvText === 'string' ? req.body.csvText : '';
-        const defaultPassword =
+        const explicitDefaultPassword =
           typeof req.body?.defaultPassword === 'string' && req.body.defaultPassword.length >= 8
             ? req.body.defaultPassword
-            : 'EduPass@2026';
+            : '';
 
         if (!['student', 'teacher', 'staff'].includes(kind)) {
           res.status(400).json({ error: 'Invalid import kind. Must be student, teacher, or staff.' });
@@ -152,7 +170,7 @@ export function registerBulkRoutes(app: Express): void {
           return;
         }
 
-        const isAdminActor = ORG_ADMIN_ROLES.includes(req.user!.primaryRole);
+        const isAdminActor = ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r));
         const [classes, sections, activeSession] = await Promise.all([
           queryAll<{ id: number; code: string; name: string }>(
             'SELECT id, code, name FROM classes WHERE organization_id = ?',
@@ -174,21 +192,49 @@ export function registerBulkRoutes(app: Express): void {
         let importedCount = 0;
         let skippedCount = 0;
         const errors: BulkRowError[] = [];
+        const generatedCredentials: Array<{
+          userId: number;
+          fullName: string;
+          studentCode: string;
+          loginUserId: string;
+          temporaryPassword: string;
+        }> = [];
 
         for (let idx = 0; idx < parsed.rows.length; idx++) {
           const rowNum = idx + 2;
           const r = parsed.rows[idx];
           const fullName = sanitizeText(r.full_name || r.name, 120);
           const email = sanitizeText(r.email, 160).toLowerCase();
-          const rowPassword = r.password && r.password.length >= 8 ? r.password : defaultPassword;
+
+          let role: RoleName = kind === 'teacher' ? 'teacher' : 'student';
+          if (kind === 'staff') {
+            const requestedRole = sanitizeText(r.role, 30) as RoleName;
+            const allowedStaff: RoleName[] = isAdminActor
+              ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian']
+              : ['teacher', 'guardian'];
+            role = allowedStaff.includes(requestedRole) ? requestedRole : 'teacher';
+          }
 
           if (!fullName || fullName.length < 2) {
             errors.push({ row: rowNum, message: 'Missing or invalid full_name.' });
             skippedCount++;
             continue;
           }
-          if (!isValidEmail(email)) {
+          if (role !== 'student') {
+            if (!isValidEmail(email)) {
+              errors.push({ row: rowNum, message: `Invalid email "${r.email || ''}".` });
+              skippedCount++;
+              continue;
+            }
+          } else if (email && !isValidEmail(email)) {
             errors.push({ row: rowNum, message: `Invalid email "${r.email || ''}".` });
+            skippedCount++;
+            continue;
+          }
+
+          const providedStudentCode = sanitizeText(r.student_code, 40);
+          if (role === 'student' && providedStudentCode && !/^\d+$/.test(providedStudentCode)) {
+            errors.push({ row: rowNum, message: `Student ID "${providedStudentCode}" must be numeric digits only.` });
             skippedCount++;
             continue;
           }
@@ -200,20 +246,13 @@ export function registerBulkRoutes(app: Express): void {
             break;
           }
 
-          const dup = await queryOne('SELECT id FROM users WHERE email = ?', [email]);
-          if (dup) {
-            errors.push({ row: rowNum, message: `Email "${email}" already exists.` });
-            skippedCount++;
-            continue;
-          }
-
-          let role: RoleName = kind === 'teacher' ? 'teacher' : 'student';
-          if (kind === 'staff') {
-            const requestedRole = sanitizeText(r.role, 30) as RoleName;
-            const allowedStaff: RoleName[] = isAdminActor
-              ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian']
-              : ['teacher', 'guardian'];
-            role = allowedStaff.includes(requestedRole) ? requestedRole : 'teacher';
+          if (email) {
+            const dup = await queryOne('SELECT id FROM users WHERE email = ? AND COALESCE(is_deleted, 0) = 0', [email]);
+            if (dup) {
+              errors.push({ row: rowNum, message: `Email "${email}" already exists.` });
+              skippedCount++;
+              continue;
+            }
           }
 
           let classId: number | null = null;
@@ -235,16 +274,32 @@ export function registerBulkRoutes(app: Express): void {
               );
               if (matchedSec) sectionId = Number(matchedSec.id);
             }
+            if (providedStudentCode) {
+              const dupCode = await queryOne(
+                'SELECT sp.user_id FROM student_profiles sp JOIN users u ON u.id = sp.user_id WHERE sp.organization_id = ? AND sp.student_code = ? AND COALESCE(u.is_deleted, 0) = 0',
+                [orgId, providedStudentCode]
+              );
+              if (dupCode) {
+                errors.push({ row: rowNum, message: `Student ID "${providedStudentCode}" already exists.` });
+                skippedCount++;
+                continue;
+              }
+            }
           }
 
+          const rowPassword =
+            r.password && r.password.length >= 8
+              ? r.password
+              : explicitDefaultPassword || (role === 'student' ? generateTemporaryPassword() : 'EduPass@2026');
           const status = r.status === 'inactive' ? 'inactive' : 'active';
           const passwordHash = hashPassword(rowPassword);
 
-          await withTransaction(async (tx) => {
+          const importedStudent = await withTransaction(async (tx) => {
+            const loginUserId = role === 'student' ? await generateUniqueStudentLoginUserId(orgId, tx) : null;
             const userRes = await execSql(
-              `INSERT INTO users (organization_id, full_name, email, password_hash, status, email_verified)
-               VALUES (?, ?, ?, ?, ?, 1)`,
-              [orgId, fullName, email, passwordHash, status],
+              `INSERT INTO users (organization_id, full_name, email, login_user_id, password_hash, status, email_verified)
+               VALUES (?, ?, ?, ?, ?, ?, 1)`,
+              [orgId, fullName, email || null, loginUserId, passwordHash, status],
               tx
             );
             const createdId = userRes.lastInsertRowid;
@@ -266,10 +321,11 @@ export function registerBulkRoutes(app: Express): void {
                 ],
                 tx
               );
+              return null;
             } else if (role === 'student') {
-              const studentCode = sanitizeText(r.student_code, 40) || `ST-${String(createdId).padStart(4, '0')}`;
+              const studentCode = providedStudentCode || (await generateUniqueStudentCode(orgId, tx));
               const admissionNumber =
-                sanitizeText(r.admission_number, 40) || `ADM-${new Date().getFullYear()}-${createdId}`;
+                sanitizeText(r.admission_number, 40) || `ADM-${new Date().getFullYear()}-${studentCode}`;
               const rollNumber = sanitizeText(r.roll_number, 20) || String(createdId);
               const admissionDate = sanitizeText(r.admission_date, 20) || getTodayIsoDate();
 
@@ -309,9 +365,20 @@ export function registerBulkRoutes(app: Express): void {
                   tx
                 );
               }
+              return {
+                userId: createdId,
+                fullName,
+                studentCode,
+                loginUserId: loginUserId || '',
+                temporaryPassword: rowPassword,
+              };
             }
+            return null;
           });
 
+          if (importedStudent) {
+            generatedCredentials.push(importedStudent);
+          }
           importedCount++;
         }
 
@@ -329,6 +396,7 @@ export function registerBulkRoutes(app: Express): void {
           importedCount,
           skippedCount,
           errors: errors.slice(0, 50),
+          generatedCredentials: generatedCredentials.slice(0, 200),
           message: `Imported ${importedCount} ${kind} record(s) (${skippedCount} skipped).`,
         });
       } catch (err) {
@@ -456,8 +524,8 @@ export function registerBulkRoutes(app: Express): void {
             }
             const fullMarks = Number(r.default_full_marks || r.full_marks || 100);
             const passMarks = Number(r.default_pass_marks || r.pass_marks || 33);
-            if (!Number.isFinite(fullMarks) || fullMarks <= 0 || !Number.isFinite(passMarks) || passMarks < 0) {
-              errors.push({ row: rowNum, message: 'Invalid full or pass marks.' });
+            if (!Number.isFinite(fullMarks) || fullMarks !== 100 || !Number.isFinite(passMarks) || passMarks < 0 || passMarks > 100) {
+              errors.push({ row: rowNum, message: 'Subject Full Marks must be 100 and Pass Marks between 0 and 100.' });
               skippedCount++;
               continue;
             }
@@ -526,14 +594,17 @@ export function registerBulkRoutes(app: Express): void {
           res.status(404).json({ error: 'Examination not found.' });
           return;
         }
-        if (exam.approval_status === 'published' || (req.user!.primaryRole === 'teacher' && exam.approval_status === 'approved')) {
+        const isAcademicAdmin = ACADEMIC_ROLES.some((r) => hasRole(req.user, r));
+        const isTeacherOnly = !isAcademicAdmin && hasRole(req.user, 'teacher');
+
+        if (exam.approval_status === 'published' || (isTeacherOnly && exam.approval_status === 'approved')) {
           res.status(409).json({
             error: 'Examination is already approved/published. Use Post-Publication Revision for changes.',
           });
           return;
         }
 
-        if (req.user!.primaryRole === 'teacher') {
+        if (isTeacherOnly) {
           const isClassTeacher = await queryOne(
             'SELECT id FROM classes WHERE id = ? AND organization_id = ? AND teacher_id = ?',
             [exam.class_id, orgId, req.user!.id]
@@ -569,16 +640,22 @@ export function registerBulkRoutes(app: Express): void {
           return;
         }
 
-        const classStudents = await queryAll<{ user_id: number; student_code: string; email: string }>(
-          `SELECT u.id as user_id, sp.student_code, u.email
+        const classStudents = await queryAll<{ user_id: number; student_code: string; email: string; login_user_id: string }>(
+          `SELECT u.id as user_id, sp.student_code, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id
            FROM student_profiles sp
            JOIN users u ON u.id = sp.user_id
            LEFT JOIN student_enrollments se ON se.student_user_id = u.id AND se.session_id = ? AND se.organization_id = ?
-           WHERE sp.organization_id = ? AND u.status = 'active' AND (se.class_id = ? OR (se.id IS NULL AND sp.class_id = ?))`,
+           WHERE sp.organization_id = ? AND u.status = 'active' AND COALESCE(u.is_deleted, 0) = 0
+             AND (se.class_id = ? OR (se.id IS NULL AND sp.class_id = ?))`,
           [exam.session_id, orgId, orgId, exam.class_id, exam.class_id]
         );
         const byCode = new Map(classStudents.map((s) => [s.student_code.toUpperCase(), Number(s.user_id)]));
-        const byEmail = new Map(classStudents.map((s) => [s.email.toLowerCase(), Number(s.user_id)]));
+        const byLoginId = new Map(
+          classStudents.filter((s) => s.login_user_id).map((s) => [s.login_user_id.trim(), Number(s.user_id)])
+        );
+        const byEmail = new Map(
+          classStudents.filter((s) => s.email).map((s) => [s.email.toLowerCase(), Number(s.user_id)])
+        );
 
         let importedCount = 0;
         let skippedCount = 0;
@@ -590,11 +667,16 @@ export function registerBulkRoutes(app: Express): void {
             const rowNum = idx + 2;
             const r = parsed.rows[idx];
             const code = sanitizeText(r.student_code || r.student_id, 40).toUpperCase();
+            const loginId = sanitizeText(r.login_user_id || r.user_id, 20);
             const email = sanitizeText(r.email || r.student_email, 160).toLowerCase();
-            const studentUserId = (code ? byCode.get(code) : undefined) ?? (email ? byEmail.get(email) : undefined);
+            const studentUserId =
+              (code ? byCode.get(code) : undefined) ??
+              (loginId ? byLoginId.get(loginId) : undefined) ??
+              (code ? byLoginId.get(code) : undefined) ??
+              (email ? byEmail.get(email) : undefined);
 
             if (!studentUserId) {
-              errors.push({ row: rowNum, message: `Student "${code || email}" not enrolled in this class.` });
+              errors.push({ row: rowNum, message: `Student "${code || loginId || email}" not enrolled in this class.` });
               skippedCount++;
               continue;
             }
@@ -725,11 +807,11 @@ export function registerBulkRoutes(app: Express): void {
         }
 
         const [students, purposes, activeSession] = await Promise.all([
-          queryAll<{ user_id: number; student_code: string; class_id: number | null; email: string }>(
-            `SELECT sp.user_id, sp.student_code, sp.class_id, u.email
+          queryAll<{ user_id: number; student_code: string; class_id: number | null; email: string; login_user_id: string }>(
+            `SELECT sp.user_id, sp.student_code, sp.class_id, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id
              FROM student_profiles sp
              JOIN users u ON u.id = sp.user_id
-             WHERE sp.organization_id = ?`,
+             WHERE sp.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0`,
             [orgId]
           ),
           queryAll<{ id: number; code: string; name: string }>(
@@ -748,7 +830,8 @@ export function registerBulkRoutes(app: Express): void {
         }
 
         const stuByCode = new Map(students.map((s) => [s.student_code.toUpperCase(), s]));
-        const stuByEmail = new Map(students.map((s) => [s.email.toLowerCase(), s]));
+        const stuByLoginId = new Map(students.filter((s) => s.login_user_id).map((s) => [s.login_user_id.trim(), s]));
+        const stuByEmail = new Map(students.filter((s) => s.email).map((s) => [s.email.toLowerCase(), s]));
         const purposeByCode = new Map(purposes.map((p) => [p.code.toUpperCase(), p]));
         const purposeByName = new Map(purposes.map((p) => [p.name.toLowerCase(), p]));
 
@@ -761,10 +844,15 @@ export function registerBulkRoutes(app: Express): void {
             const rowNum = idx + 2;
             const r = parsed.rows[idx];
             const sCode = sanitizeText(r.student_code, 40).toUpperCase();
+            const sLoginId = sanitizeText(r.login_user_id || r.user_id, 20);
             const sEmail = sanitizeText(r.email || r.student_email, 160).toLowerCase();
-            const student = (sCode ? stuByCode.get(sCode) : undefined) ?? (sEmail ? stuByEmail.get(sEmail) : undefined);
+            const student =
+              (sCode ? stuByCode.get(sCode) : undefined) ??
+              (sLoginId ? stuByLoginId.get(sLoginId) : undefined) ??
+              (sCode ? stuByLoginId.get(sCode) : undefined) ??
+              (sEmail ? stuByEmail.get(sEmail) : undefined);
             if (!student || !student.class_id) {
-              errors.push({ row: rowNum, message: `Student "${sCode || sEmail}" not found or unassigned to a class.` });
+              errors.push({ row: rowNum, message: `Student "${sCode || sLoginId || sEmail}" not found or unassigned to a class.` });
               skippedCount++;
               continue;
             }
@@ -908,7 +996,7 @@ export function registerBulkRoutes(app: Express): void {
               skippedCount++;
               continue;
             }
-            const dupOwner = await queryOne('SELECT id FROM users WHERE email = ?', [ownerEmail]);
+            const dupOwner = await queryOne('SELECT id FROM users WHERE email = ? AND COALESCE(is_deleted, 0) = 0', [ownerEmail]);
             if (dupOwner) {
               errors.push({ row: rowNum, message: `Owner email "${ownerEmail}" already exists.` });
               skippedCount++;
@@ -926,12 +1014,14 @@ export function registerBulkRoutes(app: Express): void {
             (r.plan_name ? planByName.get(r.plan_name.toLowerCase()) : undefined) || defaultPlan;
 
           const orgId = await withTransaction(async (tx) => {
+            const numericCode = await generateUniqueNumericOrgCode(tx);
             const orgRes = await execSql(
-              `INSERT INTO organizations (name, code, email, phone, address, institution_type, website, approval_status, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'approved', ?)`,
+              `INSERT INTO organizations (name, code, numeric_code, email, phone, address, institution_type, website, approval_status, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?)`,
               [
                 name,
                 code,
+                numericCode,
                 email,
                 sanitizeText(r.phone, 40),
                 sanitizeText(r.address, 250),

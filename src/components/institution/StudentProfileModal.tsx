@@ -231,8 +231,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                 Student Profile: {fullName}
               </h2>
               <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
-                ID: {formatField(student.student_code)} · Admission No: {formatField(student.admission_number)} · Roll:{' '}
-                {formatField(student.roll_number)}
+                ID: {formatField(student.student_code)} · Login ID: {formatField(student.login_user_id)} · Admission No:{' '}
+                {formatField(student.admission_number)} · Roll: {formatField(student.roll_number)}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -369,11 +369,17 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3 pt-3 border-t border-slate-200 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-3 pt-3 border-t border-slate-200 text-xs">
                 <div>
                   <span className="text-[11px] text-slate-500 block">Student ID</span>
                   <span className="font-mono font-semibold text-slate-900">
                     {formatField(student.student_code)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">Login User ID</span>
+                  <span className="font-mono font-semibold text-blue-700">
+                    {formatField(student.login_user_id)}
                   </span>
                 </div>
                 <div>
@@ -419,7 +425,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                 <DetailField label="Nationality" value={student.nationality} />
                 <DetailField label="Birth Registration Number" value={student.birth_reg_no} mono />
                 <DetailField label="Student Mobile" value={student.mobile || student.guardian_phone} mono />
-                <DetailField label="Email Address" value={student.email} />
+                <DetailField label="Login User ID" value={student.login_user_id} mono />
+                <DetailField label="Email Address (Optional)" value={student.email} />
                 <DetailField label="Previous Institution" value={student.previous_institution} />
                 <DetailField
                   label="Account Created"

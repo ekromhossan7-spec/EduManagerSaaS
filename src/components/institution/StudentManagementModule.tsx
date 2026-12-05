@@ -3,13 +3,17 @@ import {
   Archive,
   Award,
   Calendar,
+  Check,
+  Copy,
   Download,
   Eye,
   FileText,
   Filter,
   GraduationCap,
+  KeyRound,
   Layers,
   Loader2,
+  Lock,
   Pencil,
   Plus,
   Printer,
@@ -89,6 +93,16 @@ interface StudentFormState {
   admissionStatus: string;
   photoUrl: string;
   documentsJson: string;
+}
+
+interface StudentCredentialsPreview {
+  loginUserId: string;
+  temporaryPassword: string;
+  studentCode: string;
+  admissionNumber: string;
+  fullName: string;
+  organizationName: string;
+  className: string;
 }
 
 const DEFAULT_STATS: StudentDashboardStats = {
@@ -200,10 +214,10 @@ export function StudentManagementModule() {
   const [admissionStatusOptions, setAdmissionStatusOptions] = useState<Array<{ value: string; label: string }>>([]);
 
   const [studentConfig, setStudentConfig] = useState<StudentConfig>({
-    studentIdPrefix: 'ST-',
+    studentIdPrefix: '',
     admissionNumberPrefix: 'ADM-',
     defaultAdmissionStatus: 'approved',
-    requiredFields: ['fullName', 'email', 'classId'],
+    requiredFields: ['fullName', 'classId'],
     requiredDocuments: ['Birth Certificate'],
     enableGroups: false,
     availableGroups: [],
@@ -230,6 +244,7 @@ export function StudentManagementModule() {
   const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>({
     photo: true,
     studentCode: true,
+    loginUserId: true,
     admissionNumber: true,
     name: true,
     className: true,
@@ -255,6 +270,9 @@ export function StudentManagementModule() {
   const [studentModalOpen, setStudentModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<PlatformUserRecord | null>(null);
   const [generatingCodes, setGeneratingCodes] = useState(false);
+  const [loginUserIdPreview, setLoginUserIdPreview] = useState('');
+  const [generatedCredentials, setGeneratedCredentials] = useState<StudentCredentialsPreview | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
 
   // 360 Profile modal
   const [student360, setStudent360] = useState<StudentProfileData | null>(null);
@@ -539,12 +557,15 @@ export function StudentManagementModule() {
   const handleGenerateNextCodes = async () => {
     setGeneratingCodes(true);
     try {
-      const res = await apiFetch<{ studentCode: string; admissionNumber: string }>('/api/org/students/next-codes');
+      const res = await apiFetch<{ studentCode: string; admissionNumber: string; loginUserId?: string }>(
+        '/api/org/students/next-codes'
+      );
       setStudentForm((prev) => ({
         ...prev,
-        studentCode: res.studentCode,
+        studentCode: String(res.studentCode || '').replace(/\D+/g, ''),
         admissionNumber: res.admissionNumber,
       }));
+      if (res.loginUserId) setLoginUserIdPreview(res.loginUserId);
     } catch (err: unknown) {
       addToast('error', 'Failed to generate codes', err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -555,6 +576,7 @@ export function StudentManagementModule() {
   const openNewStudentModal = async () => {
     setEditingStudent(null);
     setFormDropdownError(null);
+    setLoginUserIdPreview('');
     const activeSession = sessions.find((s) => s.status === 'active') || sessions[0];
     const defaultSessionId = activeSession ? String(activeSession.id) : '';
     const baseForm = createEmptyStudentForm(studentConfig.defaultAdmissionStatus || 'approved', defaultSessionId);
@@ -566,12 +588,15 @@ export function StudentManagementModule() {
 
     try {
       setGeneratingCodes(true);
-      const codes = await apiFetch<{ studentCode: string; admissionNumber: string }>('/api/org/students/next-codes');
+      const codes = await apiFetch<{ studentCode: string; admissionNumber: string; loginUserId?: string }>(
+        '/api/org/students/next-codes'
+      );
       setStudentForm((prev) => ({
         ...prev,
-        studentCode: codes.studentCode,
+        studentCode: String(codes.studentCode || '').replace(/\D+/g, ''),
         admissionNumber: codes.admissionNumber,
       }));
+      setLoginUserIdPreview(codes.loginUserId || '');
     } catch {
       // Fallback handled on server if left blank
     } finally {
@@ -582,6 +607,7 @@ export function StudentManagementModule() {
   const openEditStudentModal = (st: PlatformUserRecord) => {
     setEditingStudent(st);
     setFormDropdownError(null);
+    setLoginUserIdPreview(st.login_user_id || '');
     const activeSession = sessions.find((s) => s.status === 'active') || sessions[0];
     setStudentForm({
       fullName: st.full_name || '',
@@ -595,7 +621,7 @@ export function StudentManagementModule() {
       groupName: st.group_name || '',
       shiftName: st.shift_name || '',
       academicStatus: st.academic_status || (st.status === 'inactive' ? 'inactive' : 'active'),
-      studentCode: st.student_code || '',
+      studentCode: (st.student_code || '').replace(/\D+/g, ''),
       admissionNumber: st.admission_number || '',
       rollNumber: st.roll_number || '',
       dateOfBirth: st.date_of_birth || '',
@@ -698,14 +724,20 @@ export function StudentManagementModule() {
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanCode = studentForm.studentCode.trim();
+    if (cleanCode && !/^\d+$/.test(cleanCode)) {
+      addToast('error', 'Invalid Student ID', 'Student ID must contain digits only.');
+      return;
+    }
+
     setSaving(true);
     try {
       const payload = {
         role: 'student',
         fullName: studentForm.fullName,
         fullNameEn: studentForm.fullNameEn,
-        email: studentForm.email,
-        password: editingStudent ? undefined : (studentForm.password || 'Student@2026'),
+        email: studentForm.email.trim(),
+        password: editingStudent ? undefined : '',
         mobile: studentForm.mobile,
         classId: studentForm.classId ? Number(studentForm.classId) : null,
         sectionId: studentForm.sectionId ? Number(studentForm.sectionId) : null,
@@ -713,7 +745,7 @@ export function StudentManagementModule() {
         groupName: studentForm.groupName,
         shiftName: studentForm.shiftName,
         academicStatus: studentForm.academicStatus,
-        studentCode: studentForm.studentCode,
+        studentCode: cleanCode,
         admissionNumber: studentForm.admissionNumber,
         rollNumber: studentForm.rollNumber,
         dateOfBirth: studentForm.dateOfBirth,
@@ -754,11 +786,15 @@ export function StudentManagementModule() {
         });
         addToast('success', 'Student information updated');
       } else {
-        await apiFetch('/api/org/users', {
+        const res = await apiFetch<{ generatedCredentials?: StudentCredentialsPreview }>('/api/org/users', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
         addToast('success', 'New student admitted successfully');
+        if (res.generatedCredentials) {
+          setCopiedCreds(false);
+          setGeneratedCredentials(res.generatedCredentials);
+        }
       }
 
       setStudentModalOpen(false);
@@ -768,6 +804,28 @@ export function StudentManagementModule() {
       addToast('error', 'Failed to save student', err instanceof ApiError ? err.message : undefined);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCopyCredentials = async () => {
+    if (!generatedCredentials) return;
+    const text = [
+      `${generatedCredentials.organizationName || user?.organizationName || 'EduManage'} — Student Login Credentials`,
+      `Student Name: ${generatedCredentials.fullName}`,
+      generatedCredentials.className ? `Class: ${generatedCredentials.className}` : null,
+      `Student ID: ${generatedCredentials.studentCode}`,
+      `Admission No: ${generatedCredentials.admissionNumber}`,
+      `Login User ID: ${generatedCredentials.loginUserId}`,
+      `Temporary Password: ${generatedCredentials.temporaryPassword}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCreds(true);
+      addToast('success', 'Credentials copied to clipboard');
+    } catch {
+      addToast('error', 'Clipboard unavailable', 'Please copy the Login User ID and Temporary Password manually.');
     }
   };
 
@@ -784,6 +842,7 @@ export function StudentManagementModule() {
       subtitle: `Scope: ${scope.toUpperCase()} · Generated: ${new Date().toLocaleString()}`,
       columns: [
         'Student ID',
+        'Login User ID',
         'Admission Number',
         'Student Name',
         'Class',
@@ -797,6 +856,7 @@ export function StudentManagementModule() {
       ],
       rows: list.map((s) => [
         s.student_code || '',
+        s.login_user_id || '',
         s.admission_number || '',
         s.full_name || '',
         s.class_name || '',
@@ -819,6 +879,7 @@ export function StudentManagementModule() {
 
     const columns: CsvColumnDef<PlatformUserRecord>[] = [
       { header: 'student_code', accessor: (s: PlatformUserRecord) => s.student_code || '' },
+      { header: 'login_user_id', accessor: (s: PlatformUserRecord) => s.login_user_id || '' },
       { header: 'admission_number', accessor: (s: PlatformUserRecord) => s.admission_number || '' },
       { header: 'full_name', accessor: (s: PlatformUserRecord) => s.full_name || '' },
       { header: 'email', accessor: (s: PlatformUserRecord) => s.email || '' },
@@ -1204,6 +1265,7 @@ export function StudentManagementModule() {
                 </th>
                 {visibleColumns.photo && <th className="px-3 py-2.5 font-semibold">Photo</th>}
                 {visibleColumns.studentCode && <th className="px-3 py-2.5 font-semibold">Student ID</th>}
+                {visibleColumns.loginUserId && <th className="px-3 py-2.5 font-semibold">Login User ID</th>}
                 {visibleColumns.admissionNumber && <th className="px-3 py-2.5 font-semibold">Admission Number</th>}
                 {visibleColumns.name && <th className="px-3 py-2.5 font-semibold">Student Name</th>}
                 {visibleColumns.className && <th className="px-3 py-2.5 font-semibold">Class</th>}
@@ -1270,6 +1332,11 @@ export function StudentManagementModule() {
                     {visibleColumns.studentCode && (
                       <td className="px-3 py-3 font-mono tabular-nums text-slate-900 font-medium whitespace-nowrap">
                         {st.student_code || '—'}
+                      </td>
+                    )}
+                    {visibleColumns.loginUserId && (
+                      <td className="px-3 py-3 font-mono tabular-nums text-blue-700 font-semibold whitespace-nowrap">
+                        {st.login_user_id || '—'}
                       </td>
                     )}
                     {visibleColumns.admissionNumber && (
@@ -1437,12 +1504,16 @@ export function StudentManagementModule() {
 
             <div className="grid sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Student ID</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Student ID (Digits Only)</label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   value={studentForm.studentCode}
-                  onChange={(e) => setStudentForm({ ...studentForm, studentCode: e.target.value })}
-                  placeholder="Auto-generated if empty"
+                  onChange={(e) =>
+                    setStudentForm({ ...studentForm, studentCode: e.target.value.replace(/\D+/g, '') })
+                  }
+                  placeholder="Auto-generated numeric ID"
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
                 />
               </div>
@@ -1480,55 +1551,43 @@ export function StudentManagementModule() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Email Address *</label>
+                <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                  <span>Login User ID (Immutable)</span>
+                  <Lock className="w-3 h-3 text-slate-400" />
+                </label>
                 <input
-                  type="email"
-                  required
-                  value={studentForm.email}
-                  onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  type="text"
+                  readOnly
+                  value={
+                    editingStudent
+                      ? editingStudent.login_user_id || 'Not assigned'
+                      : loginUserIdPreview || 'Auto-assigned 8–10 digit ID'
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono font-semibold text-blue-800 bg-slate-100 border border-slate-300 rounded-md cursor-not-allowed"
                 />
               </div>
-              {!editingStudent ? (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Account Password *</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={studentForm.password}
-                    onChange={(e) => setStudentForm({ ...studentForm, password: e.target.value })}
-                    placeholder="Min 8 characters"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Student Mobile</label>
-                  <input
-                    type="text"
-                    value={studentForm.mobile}
-                    onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
-                    placeholder="+8801XXXXXXXXX"
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Student Mobile</label>
+                <input
+                  type="text"
+                  value={studentForm.mobile}
+                  onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
+                  placeholder="+8801XXXXXXXXX"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
             </div>
 
-            <div className="grid sm:grid-cols-4 gap-3">
-              {!editingStudent && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Student Mobile</label>
-                  <input
-                    type="text"
-                    value={studentForm.mobile}
-                    onChange={(e) => setStudentForm({ ...studentForm, mobile: e.target.value })}
-                    placeholder="+8801XXXXXXXXX"
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
-                  />
-                </div>
-              )}
+            {!editingStudent && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
+                <KeyRound className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                <span>
+                  No email address or manual password is required for student admission. A permanent numeric Login User ID and temporary password are generated automatically on save.
+                </span>
+              </div>
+            )}
+
+            <div className="grid sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Date of Birth</label>
                 <input
@@ -2122,7 +2181,10 @@ export function StudentManagementModule() {
         onClose={() => setStudent360(null)}
         institutionName={user?.organizationName || 'Educational Institution'}
         institutionLogoUrl={logoUrl}
-        canViewAudit={['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '')}
+        canViewAudit={Boolean(
+          user?.roles?.some((r) => ['org_owner', 'org_admin', 'academic_admin'].includes(r)) ||
+            ['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '')
+        )}
         onEditStudent={(st) => {
           setStudent360(null);
           openEditStudentModal(st);
@@ -2334,13 +2396,10 @@ export function StudentManagementModule() {
           </p>
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-700 mb-1">Student ID Prefix</label>
-              <input
-                type="text"
-                value={studentConfig.studentIdPrefix}
-                onChange={(e) => setStudentConfig({ ...studentConfig, studentIdPrefix: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono"
-              />
+              <label className="block text-slate-700 mb-1">Student ID Format</label>
+              <div className="w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded-md font-mono text-slate-700">
+                Numeric Only (Digits 0-9, no text prefix)
+              </div>
             </div>
             <div>
               <label className="block text-slate-700 mb-1">Admission Number Prefix</label>
@@ -2486,11 +2545,112 @@ export function StudentManagementModule() {
           }
         }}
         title="Delete Student Account"
-        message={`Permanently delete ${deleteTarget?.full_name}? All enrollment and result history linked to this student will also be removed.`}
-        confirmLabel="Delete Permanently"
+        message={`Remove ${deleteTarget?.full_name}? Linked academic history is preserved cleanly when results or enrollments exist.`}
+        confirmLabel="Remove Student"
         destructive
         loading={saving}
       />
+
+      {/* Generated Student Login Credentials Modal (Printable & Copyable) */}
+      {generatedCredentials && !student360 && !pdfReportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setGeneratedCredentials(null);
+          }}
+        >
+          <div
+            id="print-report-root"
+            className="bg-white w-full max-w-lg rounded-lg border border-slate-200 shadow-xl overflow-hidden print:shadow-none print:border print:border-slate-300"
+          >
+            <div className="no-print flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-blue-700" />
+                <h2 className="text-sm font-semibold text-slate-900">Student Login Credentials</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGeneratedCredentials(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 rounded"
+                aria-label="Close credentials modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="border-b border-slate-200 pb-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  {generatedCredentials.organizationName || user?.organizationName || 'Educational Institution'}
+                </p>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                  Student Portal Access Slip
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Share these login details with the student or guardian. The temporary password can be changed after signing in.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-md p-4">
+                <div>
+                  <span className="text-[11px] text-slate-500 block">Student Name</span>
+                  <span className="font-semibold text-slate-900">{generatedCredentials.fullName}</span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">Class</span>
+                  <span className="font-semibold text-slate-900">{generatedCredentials.className || 'Assigned'}</span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">Numeric Student ID</span>
+                  <span className="font-mono font-semibold text-slate-900">{generatedCredentials.studentCode}</span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 block">Admission Number</span>
+                  <span className="font-mono font-semibold text-slate-900">{generatedCredentials.admissionNumber}</span>
+                </div>
+                <div className="col-span-2 pt-2 border-t border-slate-200">
+                  <span className="text-[11px] text-slate-500 block">Login User ID (Permanent &amp; Immutable)</span>
+                  <span className="text-base font-mono font-bold text-blue-700 tracking-wide">
+                    {generatedCredentials.loginUserId}
+                  </span>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-[11px] text-slate-500 block">Temporary Password</span>
+                  <span className="text-base font-mono font-bold text-slate-900 tracking-wide">
+                    {generatedCredentials.temporaryPassword}
+                  </span>
+                </div>
+              </div>
+
+              <div className="no-print flex flex-wrap items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleCopyCredentials}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                >
+                  {copiedCreds ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedCreds ? 'Copied' : 'Copy Credentials'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Slip</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedCredentials(null)}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

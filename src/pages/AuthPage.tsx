@@ -32,7 +32,7 @@ export function AuthPage() {
     e.preventDefault();
     setErrorMsg('');
     if (!loginEmail.trim() || !loginPassword) {
-      setErrorMsg('Please enter both your email and password.');
+      setErrorMsg('Please enter your email or Student User ID and password.');
       return;
     }
     setSubmitting(true);

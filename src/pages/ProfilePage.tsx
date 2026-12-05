@@ -168,7 +168,13 @@ export function ProfilePage() {
           <div>
             <h2 className="text-base font-semibold text-slate-900">{user?.fullName}</h2>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
-              <span>{user?.email}</span>
+              <span>{user?.email || 'No email linked'}</span>
+              {user?.loginUserId && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-slate-700">User ID: {user.loginUserId}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span className="capitalize">{user?.primaryRole.replace('_', ' ')}</span>
               {user?.organizationName && (
@@ -200,11 +206,14 @@ export function ProfilePage() {
                 </div>
               </>
             )}
-            {user?.primaryRole === 'student' && (
+            {(user?.primaryRole === 'student' || user?.roles?.includes('student')) && (
               <>
                 <div>
-                  <p className="text-xs text-slate-500">Student Code</p>
-                  <p className="font-mono text-slate-900 mt-0.5">{roleProfile.student_code || '—'}</p>
+                  <p className="text-xs text-slate-500">Student ID / Login User ID</p>
+                  <p className="font-mono text-slate-900 mt-0.5">
+                    {roleProfile.student_code || '—'}
+                    {user?.loginUserId ? ` · User ID: ${user.loginUserId}` : ''}
+                  </p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-500">Enrolled Class</p>
@@ -267,7 +276,7 @@ export function ProfilePage() {
         <form onSubmit={handleRequestEmailChange} className="grid sm:grid-cols-3 gap-4 items-end">
           <div className="sm:col-span-2">
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              New Email Address (current: {user?.email})
+              New Email Address (current: {user?.email || 'Not set'})
             </label>
             <input
               type="email"

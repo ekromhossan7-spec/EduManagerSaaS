@@ -3,6 +3,7 @@ import { execSql, queryAll, queryOne } from '../db.ts';
 import {
   extractTokenFromRequest,
   getClientIp,
+  hasRole,
   hashSessionToken,
   loadUserById,
   logActivity,
@@ -184,7 +185,7 @@ export function registerUiCustomizationRoutes(app: Express): void {
         return;
       }
 
-      if (currentUser.primaryRole === 'super_admin' || !currentUser.organizationId) {
+      if (hasRole(currentUser, 'super_admin') || !currentUser.organizationId) {
         // Super Admin applies Global Theme styling across the platform while keeping navigation labels isolated
         res.json({
           scope: 'super_admin',

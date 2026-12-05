@@ -5,6 +5,7 @@ import {
   DEFAULT_PROMOTION_RULES,
   ensureInstitutionDefaults,
   execSql,
+  queryAll,
   queryOne,
   type SqlExecutor,
 } from './db.ts';
@@ -162,7 +163,7 @@ export async function checkOrgUserLimit(orgId: number): Promise<{ allowed: boole
     };
   }
   const countRow = await queryOne<{ count: number }>(
-    'SELECT COUNT(*) as count FROM users WHERE organization_id = ?',
+    'SELECT COUNT(*) as count FROM users WHERE organization_id = ? AND COALESCE(is_deleted, 0) = 0',
     [orgId]
   );
   if (Number(countRow?.count ?? 0) >= Number(sub.max_users)) {
@@ -178,6 +179,160 @@ export async function setUserRole(userId: number, roleName: RoleName, executor?:
   }
   await execSql('DELETE FROM user_roles WHERE user_id = ?', [userId], executor);
   await execSql('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [userId, roleRow.id], executor);
+}
+
+export async function addUserRole(userId: number, roleName: RoleName, executor?: SqlExecutor): Promise<boolean> {
+  const roleRow = await queryOne<{ id: number }>('SELECT id FROM roles WHERE name = ?', [roleName], executor);
+  if (!roleRow) {
+    throw new Error(`Invalid role: ${roleName}`);
+  }
+  const existing = await queryOne<{ id: number }>(
+    'SELECT id FROM user_roles WHERE user_id = ? AND role_id = ?',
+    [userId, roleRow.id],
+    executor
+  );
+  if (existing) return false;
+  await execSql('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [userId, roleRow.id], executor);
+  return true;
+}
+
+export async function removeUserRoles(
+  userId: number,
+  roleNames?: RoleName[],
+  executor?: SqlExecutor
+): Promise<number> {
+  if (roleNames && roleNames.length > 0) {
+    const placeholders = roleNames.map(() => '?').join(',');
+    const res = await execSql(
+      `DELETE FROM user_roles
+       WHERE user_id = ?
+         AND role_id IN (SELECT id FROM roles WHERE name IN (${placeholders}))`,
+      [userId, ...roleNames],
+      executor
+    );
+    return res.rowsAffected;
+  }
+  const res = await execSql('DELETE FROM user_roles WHERE user_id = ?', [userId], executor);
+  return res.rowsAffected;
+}
+
+export async function generateUniqueNumericOrgCode(executor?: SqlExecutor): Promise<string> {
+  const rows = await queryAll<{ numeric_code: string | null }>(
+    'SELECT numeric_code FROM organizations WHERE numeric_code IS NOT NULL',
+    [],
+    executor
+  );
+  const used = new Set(rows.map((r) => String(r.numeric_code)));
+  let candidateNum = 1001;
+  for (const c of used) {
+    if (/^\d{4}$/.test(c)) {
+      const n = Number(c);
+      if (n >= candidateNum && n < 9999) candidateNum = n + 1;
+    }
+  }
+  while (used.has(String(candidateNum)) && candidateNum <= 9999) {
+    candidateNum++;
+  }
+  if (!used.has(String(candidateNum)) && candidateNum <= 9999) {
+    return String(candidateNum);
+  }
+  for (let i = 0; i < 50; i++) {
+    const rand = String(crypto.randomInt(1001, 9999));
+    if (!used.has(rand)) return rand;
+  }
+  return String(Date.now()).slice(-4);
+}
+
+export async function generateUniqueStudentCode(orgId: number, executor?: SqlExecutor): Promise<string> {
+  const year = new Date().getFullYear();
+  const rows = await queryAll<{ student_code: string | null }>(
+    'SELECT student_code FROM student_profiles WHERE organization_id = ?',
+    [orgId],
+    executor
+  );
+  const used = new Set(rows.map((r) => String(r.student_code || '').trim()));
+  let seq = 1;
+  const yearPrefix = String(year);
+  for (const code of used) {
+    if (code.startsWith(yearPrefix) && /^\d+$/.test(code)) {
+      const suffix = Number(code.slice(yearPrefix.length));
+      if (Number.isInteger(suffix) && suffix >= seq) {
+        seq = suffix + 1;
+      }
+    }
+  }
+  let candidate = `${yearPrefix}${String(seq).padStart(4, '0')}`;
+  while (used.has(candidate)) {
+    seq++;
+    candidate = `${yearPrefix}${String(seq).padStart(4, '0')}`;
+  }
+  return candidate;
+}
+
+export async function generateUniqueStudentLoginUserId(orgId: number, executor?: SqlExecutor): Promise<string> {
+  const orgRow = await queryOne<{ numeric_code: string | null }>(
+    'SELECT numeric_code FROM organizations WHERE id = ?',
+    [orgId],
+    executor
+  );
+  let orgNumericCode = orgRow?.numeric_code && /^\d{4}$/.test(orgRow.numeric_code) ? orgRow.numeric_code : '';
+  if (!orgNumericCode) {
+    orgNumericCode = await generateUniqueNumericOrgCode(executor);
+    await execSql('UPDATE organizations SET numeric_code = ? WHERE id = ?', [orgNumericCode, orgId], executor);
+  }
+
+  const existingRows = await queryAll<{ login_user_id: string }>(
+    `SELECT login_user_id FROM users
+     WHERE login_user_id IS NOT NULL AND login_user_id LIKE ?`,
+    [`${orgNumericCode}%`],
+    executor
+  );
+
+  let maxSerial = 0;
+  for (const r of existingRows) {
+    const val = String(r.login_user_id || '').trim();
+    if (val.startsWith(orgNumericCode) && /^\d{8,10}$/.test(val)) {
+      const suffix = Number(val.slice(orgNumericCode.length));
+      if (Number.isInteger(suffix) && suffix > maxSerial) {
+        maxSerial = suffix;
+      }
+    }
+  }
+
+  let serial = Math.max(1, maxSerial + 1);
+  while (serial <= 999999) {
+    const candidate = `${orgNumericCode}${String(serial).padStart(4, '0')}`;
+    const conflict = await queryOne<{ id: number }>(
+      'SELECT id FROM users WHERE login_user_id = ?',
+      [candidate],
+      executor
+    );
+    if (!conflict) {
+      return candidate;
+    }
+    serial++;
+  }
+  throw new Error('Exhausted student Login User ID range for institution.');
+}
+
+export function generateTemporaryPassword(length = 10): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = `${upper}${lower}${digits}`;
+  const chars = [
+    upper[crypto.randomInt(0, upper.length)],
+    lower[crypto.randomInt(0, lower.length)],
+    digits[crypto.randomInt(0, digits.length)],
+  ];
+  while (chars.length < Math.max(8, length)) {
+    chars.push(all[crypto.randomInt(0, all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
 }
 
 export interface GradingRule {
@@ -200,10 +355,10 @@ export interface StudentConfig {
 }
 
 export const DEFAULT_STUDENT_CONFIG: StudentConfig = {
-  studentIdPrefix: 'ST-',
+  studentIdPrefix: '',
   admissionNumberPrefix: 'ADM-',
   defaultAdmissionStatus: 'approved',
-  requiredFields: ['fullName', 'email', 'classId', 'gender'],
+  requiredFields: ['fullName', 'classId', 'gender'],
   requiredDocuments: ['Birth Certificate', 'Previous Transcripts'],
   enableGroups: false,
   availableGroups: [],
@@ -258,7 +413,18 @@ export async function getInstitutionSettings(orgId: number, executor?: SqlExecut
   }
   if (row?.student_config_json) {
     try {
-      studentConfig = { ...DEFAULT_STUDENT_CONFIG, ...JSON.parse(row.student_config_json) };
+      const parsed = JSON.parse(row.student_config_json) as Partial<StudentConfig>;
+      studentConfig = {
+        ...DEFAULT_STUDENT_CONFIG,
+        ...parsed,
+        studentIdPrefix:
+          typeof parsed.studentIdPrefix === 'string' && parsed.studentIdPrefix.trim().toUpperCase() === 'ST-'
+            ? ''
+            : String(parsed.studentIdPrefix || '').replace(/[A-Za-z-]/g, ''),
+        requiredFields: Array.isArray(parsed.requiredFields)
+          ? parsed.requiredFields.filter((f) => f !== 'email')
+          : DEFAULT_STUDENT_CONFIG.requiredFields,
+      };
     } catch {
       studentConfig = DEFAULT_STUDENT_CONFIG;
     }

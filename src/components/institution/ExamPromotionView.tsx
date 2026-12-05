@@ -892,14 +892,14 @@ export function ExamPromotionView({
           />
         ) : historyTab === 'promoted' ? (
           <div className="space-y-3">
-            <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Academic Year / Promoted Session</label>
+            <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-wrap lg:flex-nowrap items-end justify-between gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex lg:items-end gap-2.5 w-full lg:w-auto lg:flex-1 min-w-0">
+                <div className="min-w-0 lg:flex-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1 truncate">Academic Year</label>
                   <select
                     value={promotedSessionFilter}
                     onChange={(e) => setPromotedSessionFilter(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                    className="w-full h-9 px-2.5 text-xs border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">All Academic Years</option>
                     {sessions.map((s) => (
@@ -907,15 +907,15 @@ export function ExamPromotionView({
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Class</label>
+                <div className="min-w-0 lg:flex-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1 truncate">Class</label>
                   <select
                     value={promotedClassFilter}
                     onChange={(e) => {
                       setPromotedClassFilter(e.target.value);
                       setPromotedSectionFilter('');
                     }}
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                    className="w-full h-9 px-2.5 text-xs border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">All Classes</option>
                     {classes.map((c) => (
@@ -923,12 +923,12 @@ export function ExamPromotionView({
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Section / Branch</label>
+                <div className="min-w-0 lg:flex-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1 truncate">Section / Branch</label>
                   <select
                     value={promotedSectionFilter}
                     onChange={(e) => setPromotedSectionFilter(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                    className="w-full h-9 px-2.5 text-xs border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">All Sections / Branches</option>
                     {promotedFilterSections.map((sec) => (
@@ -938,32 +938,32 @@ export function ExamPromotionView({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
                 <button
                   type="button"
                   onClick={() => setPrintPromotedOpen(true)}
                   disabled={promotedLoading}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer disabled:opacity-50"
                 >
-                  <Printer className="w-3.5 h-3.5" />
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
                   <span>Print</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportPromotedPdf}
                   disabled={promotedLoading || pdfExporting}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap cursor-pointer disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>{pdfExporting ? 'Generating...' : 'PDF Export'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportPromotedExcel}
                   disabled={promotedLoading}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md whitespace-nowrap cursor-pointer disabled:opacity-50"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
                   <span>Excel (.xlsx)</span>
                 </button>
               </div>

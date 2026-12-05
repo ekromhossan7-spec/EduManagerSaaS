@@ -430,7 +430,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         code: subjectForm.code.trim().toUpperCase(),
         subjectType: subjectForm.subjectType,
         classId: subjectForm.classId ? Number(subjectForm.classId) : null,
-        defaultFullMarks: Number(subjectForm.defaultFullMarks),
+        defaultFullMarks: 100,
         defaultPassMarks: Number(subjectForm.defaultPassMarks),
         status: subjectForm.status,
       };
@@ -497,7 +497,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         sectionId: assignSubjForm.sectionId ? Number(assignSubjForm.sectionId) : null,
         subjectId: Number(assignSubjForm.subjectId),
         teacherId: assignSubjForm.teacherId ? Number(assignSubjForm.teacherId) : null,
-        fullMarks: Number(assignSubjForm.fullMarks),
+        fullMarks: 100,
         passMarks: Number(assignSubjForm.passMarks),
         weightage: Number(assignSubjForm.weightage),
       };
@@ -2689,14 +2689,12 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Default Full Marks</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks (Standard)</label>
               <input
                 type="number"
-                required
-                min="1"
-                value={subjectForm.defaultFullMarks}
-                onChange={(e) => setSubjectForm({ ...subjectForm, defaultFullMarks: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                readOnly
+                value="100"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-slate-100 text-slate-700 font-mono"
               />
             </div>
             <div>
@@ -2889,13 +2887,12 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks (Fixed 100)</label>
               <input
                 type="number"
-                required
-                value={assignSubjForm.fullMarks}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, fullMarks: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                readOnly
+                value="100"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-slate-100 text-slate-700 font-mono"
               />
             </div>
             <div>

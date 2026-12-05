@@ -118,8 +118,8 @@ export const DEFAULT_LOGIN_PAGE_CONFIG: LoginPageConfig = {
 
   formTitle: 'Sign in to your account',
   formSubtitle: 'Use the credentials assigned by your Super Admin or institution.',
-  emailLabel: 'Email Address',
-  emailPlaceholder: 'name@institution.edu',
+  emailLabel: 'Email Address or Student User ID',
+  emailPlaceholder: 'name@institution.edu or 10010001',
   passwordLabel: 'Password',
   passwordPlaceholder: 'Enter your password',
   submitButtonText: 'Sign In',

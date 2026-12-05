@@ -222,7 +222,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v10_2026_12_02';
+const SCHEMA_VERSION = 'v11_2026_12_05';
 
 let initPromise: Promise<void> | null = null;
 
@@ -261,6 +261,7 @@ export async function initializeDatabase(): Promise<void> {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         code TEXT NOT NULL UNIQUE,
+        numeric_code TEXT DEFAULT NULL,
         email TEXT NOT NULL,
         phone TEXT DEFAULT '',
         address TEXT DEFAULT '',
@@ -273,6 +274,8 @@ export async function initializeDatabase(): Promise<void> {
         date_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD',
         approval_status TEXT NOT NULL DEFAULT 'approved',
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+        designated_admin_email TEXT DEFAULT NULL,
+        designated_admin_updated_at TEXT DEFAULT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
@@ -281,7 +284,9 @@ export async function initializeDatabase(): Promise<void> {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
         full_name TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE,
+        email TEXT DEFAULT NULL,
+        login_user_id TEXT DEFAULT NULL,
+        mobile TEXT NOT NULL DEFAULT '',
         password_hash TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
         email_verified INTEGER NOT NULL DEFAULT 1,
@@ -289,6 +294,8 @@ export async function initializeDatabase(): Promise<void> {
         email_verify_code TEXT DEFAULT NULL,
         email_verify_expires_at TEXT DEFAULT NULL,
         last_login_at TEXT DEFAULT NULL,
+        is_deleted INTEGER NOT NULL DEFAULT 0,
+        deleted_at TEXT DEFAULT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
@@ -1134,10 +1141,18 @@ export async function initializeDatabase(): Promise<void> {
       ensureColumns('bank_accounts', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
       ]),
+      ensureColumns('organizations', [
+        ['numeric_code', 'TEXT DEFAULT NULL'],
+        ['designated_admin_email', 'TEXT DEFAULT NULL'],
+        ['designated_admin_updated_at', 'TEXT DEFAULT NULL'],
+      ]),
       ensureColumns('users', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
         ['last_login_at', 'TEXT DEFAULT NULL'],
         ['mobile', "TEXT NOT NULL DEFAULT ''"],
+        ['login_user_id', 'TEXT DEFAULT NULL'],
+        ['is_deleted', 'INTEGER NOT NULL DEFAULT 0'],
+        ['deleted_at', 'TEXT DEFAULT NULL'],
       ]),
       ensureColumns('activity_logs', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
@@ -1220,10 +1235,56 @@ export async function initializeDatabase(): Promise<void> {
       await db.execute('PRAGMA foreign_keys = ON');
     }
 
+    // Migrate users table so email can be NULL for students and login_user_id / soft-delete columns work cleanly
+    const usersTbl = await queryOne<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'"
+    );
+    if (usersTbl && usersTbl.sql && /email\s+TEXT\s+NOT\s+NULL/i.test(usersTbl.sql)) {
+      await db.execute('PRAGMA foreign_keys = OFF');
+      await db.executeMultiple(`
+        CREATE TABLE IF NOT EXISTS users_v11 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
+          full_name TEXT NOT NULL,
+          email TEXT DEFAULT NULL,
+          login_user_id TEXT DEFAULT NULL,
+          mobile TEXT NOT NULL DEFAULT '',
+          password_hash TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+          email_verified INTEGER NOT NULL DEFAULT 1,
+          pending_email TEXT DEFAULT NULL,
+          email_verify_code TEXT DEFAULT NULL,
+          email_verify_expires_at TEXT DEFAULT NULL,
+          last_login_at TEXT DEFAULT NULL,
+          is_deleted INTEGER NOT NULL DEFAULT 0,
+          deleted_at TEXT DEFAULT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT OR IGNORE INTO users_v11 (
+          id, organization_id, full_name, email, login_user_id, mobile, password_hash, status,
+          email_verified, pending_email, email_verify_code, email_verify_expires_at,
+          last_login_at, is_deleted, deleted_at, created_at, updated_at
+        )
+        SELECT id, organization_id, full_name,
+               CASE WHEN TRIM(COALESCE(email, '')) = '' THEN NULL ELSE email END,
+               login_user_id, COALESCE(mobile, ''), password_hash, status,
+               email_verified, pending_email, email_verify_code, email_verify_expires_at,
+               last_login_at, COALESCE(is_deleted, 0), deleted_at, created_at, updated_at
+        FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_v11 RENAME TO users;
+      `);
+      await db.execute('PRAGMA foreign_keys = ON');
+    }
+
     await db.executeMultiple(`
       CREATE INDEX IF NOT EXISTS idx_organizations_code ON organizations(code);
       CREATE INDEX IF NOT EXISTS idx_organizations_status ON organizations(status);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_numeric_code ON organizations(numeric_code) WHERE numeric_code IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(LOWER(email)) WHERE email IS NOT NULL AND TRIM(email) != '' AND COALESCE(is_deleted, 0) = 0;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_user_id_unique ON users(login_user_id) WHERE login_user_id IS NOT NULL AND TRIM(login_user_id) != '' AND COALESCE(is_deleted, 0) = 0;
       CREATE INDEX IF NOT EXISTS idx_users_org_id ON users(organization_id);
       CREATE INDEX IF NOT EXISTS idx_user_roles_user_id ON user_roles(user_id);
       CREATE INDEX IF NOT EXISTS idx_user_roles_role_id ON user_roles(role_id);
@@ -1286,6 +1347,7 @@ export async function initializeDatabase(): Promise<void> {
 
     await seedReferenceData();
     await backfillLegacyPaymentsAndHeads();
+    await backfillNumericIdsAndStudentRoles();
 
     await execSql(
       "INSERT OR REPLACE INTO system_meta (key, value) VALUES ('schema_version', ?)",
@@ -1463,4 +1525,86 @@ export async function ensureInstitutionDefaults(organizationId: number, executor
     executor
   );
   await ensureDefaultFinancialHeads(organizationId, executor);
+}
+
+async function backfillNumericIdsAndStudentRoles(): Promise<void> {
+  // 1. Ensure every organization has a unique 4-digit numeric_code (1001..9999)
+  const existingCodeRows = await queryAll<{ numeric_code: string | null }>(
+    'SELECT numeric_code FROM organizations WHERE numeric_code IS NOT NULL'
+  );
+  const usedOrgCodes = new Set(existingCodeRows.map((r) => String(r.numeric_code)));
+  let nextOrgNum = 1001;
+  while (usedOrgCodes.has(String(nextOrgNum))) {
+    nextOrgNum++;
+  }
+
+  const orgsMissingCode = await queryAll<{ id: number }>(
+    "SELECT id FROM organizations WHERE numeric_code IS NULL OR TRIM(numeric_code) = '' ORDER BY id ASC"
+  );
+  for (const org of orgsMissingCode) {
+    while (usedOrgCodes.has(String(nextOrgNum))) {
+      nextOrgNum++;
+    }
+    const candidate = String(nextOrgNum);
+    usedOrgCodes.add(candidate);
+    await execSql('UPDATE organizations SET numeric_code = ? WHERE id = ?', [candidate, org.id]);
+  }
+
+  // 2. Backfill missing user_roles for existing active student_profiles and teacher_profiles with zero roles
+  await execSql(
+    `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+     SELECT sp.user_id, r.id
+     FROM student_profiles sp
+     JOIN users u ON u.id = sp.user_id
+     JOIN roles r ON r.name = 'student'
+     WHERE COALESCE(u.is_deleted, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = sp.user_id)`
+  );
+  await execSql(
+    `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+     SELECT tp.user_id, r.id
+     FROM teacher_profiles tp
+     JOIN users u ON u.id = tp.user_id
+     JOIN roles r ON r.name = 'teacher'
+     WHERE COALESCE(u.is_deleted, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = tp.user_id)`
+  );
+
+  // 3. Backfill permanent 8-10 digit numeric login_user_id for existing students lacking one
+  const orgRows = await queryAll<{ id: number; numeric_code: string | null }>(
+    'SELECT id, numeric_code FROM organizations'
+  );
+  const orgCodeById = new Map<number, string>();
+  for (const o of orgRows) {
+    orgCodeById.set(Number(o.id), o.numeric_code && /^\d{4}$/.test(o.numeric_code) ? o.numeric_code : '1000');
+  }
+
+  const existingLoginRows = await queryAll<{ login_user_id: string }>(
+    'SELECT login_user_id FROM users WHERE login_user_id IS NOT NULL'
+  );
+  const usedLoginIds = new Set(existingLoginRows.map((r) => String(r.login_user_id)));
+
+  const studentsMissingLogin = await queryAll<{ id: number; organization_id: number | null }>(
+    `SELECT u.id, u.organization_id
+     FROM users u
+     JOIN student_profiles sp ON sp.user_id = u.id
+     WHERE COALESCE(u.is_deleted, 0) = 0
+       AND (u.login_user_id IS NULL OR TRIM(u.login_user_id) = '')
+     ORDER BY u.id ASC`
+  );
+
+  const serialByOrg = new Map<number, number>();
+  for (const st of studentsMissingLogin) {
+    const orgId = Number(st.organization_id || 0);
+    const orgPrefix = orgCodeById.get(orgId) || '1000';
+    let serial = serialByOrg.get(orgId) || 1;
+    let candidate = `${orgPrefix}${String(serial).padStart(4, '0')}`;
+    while (usedLoginIds.has(candidate)) {
+      serial++;
+      candidate = `${orgPrefix}${String(serial).padStart(4, '0')}`;
+    }
+    usedLoginIds.add(candidate);
+    serialByOrg.set(orgId, serial + 1);
+    await execSql('UPDATE users SET login_user_id = ? WHERE id = ?', [candidate, st.id]);
+  }
 }

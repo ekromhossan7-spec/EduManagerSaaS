@@ -45,7 +45,7 @@ class ErrorBoundary extends React.Component<
 }
 
 function AppRouter() {
-  const { user, isBooting } = useAuth();
+  const { user, isBooting, logout } = useAuth();
 
   if (isBooting) {
     return (
@@ -62,6 +62,26 @@ function AppRouter() {
     return <AuthPage />;
   }
 
+  if (!user.roles || user.roles.length === 0 || user.primaryRole === 'unassigned') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-6 text-center space-y-3">
+          <h1 className="text-lg font-semibold text-slate-900">No Active Role Assigned</h1>
+          <p className="text-sm text-slate-600">
+            Your account does not currently have an active portal role assigned. Please contact your institution administrator or Super Admin.
+          </p>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   switch (user.primaryRole) {
     case 'super_admin':
       return <SuperAdminDashboard />;
@@ -75,8 +95,25 @@ function AppRouter() {
     case 'guardian':
       return <GuardianDashboard />;
     case 'student':
-    default:
       return <StudentDashboard />;
+    default:
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-6 text-center space-y-3">
+            <h1 className="text-lg font-semibold text-slate-900">Portal Unavailable</h1>
+            <p className="text-sm text-slate-600">
+              No dashboard matches your current role assignment. Please contact support.
+            </p>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      );
   }
 }
 

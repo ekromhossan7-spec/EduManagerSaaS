@@ -5,6 +5,7 @@ import {
   encryptSecret,
   FINANCE_ROLES,
   getClientIp,
+  hasRole,
   logActivity,
   logAuditEvent,
   ORG_ADMIN_ROLES,
@@ -868,18 +869,19 @@ export function registerFinanceRoutes(app: Express): void {
   app.get('/api/payments/my-dues', requireAuth, requireRole(['student', 'guardian']), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
-      const role = req.user!.primaryRole;
 
       let studentIds: number[] = [];
-      if (role === 'student') {
-        studentIds = [req.user!.id];
-      } else {
+      if (hasRole(req.user, 'student')) {
+        studentIds.push(req.user!.id);
+      }
+      if (hasRole(req.user, 'guardian')) {
         const links = await queryAll<{ student_user_id: number }>(
           'SELECT student_user_id FROM guardian_links WHERE guardian_user_id = ? AND organization_id = ? AND can_view_payments = 1',
           [req.user!.id, orgId]
         );
-        studentIds = links.map((l) => Number(l.student_user_id));
+        studentIds.push(...links.map((l) => Number(l.student_user_id)));
       }
+      studentIds = Array.from(new Set(studentIds));
 
       const [settingsRow, gateways, bankAccounts] = await Promise.all([
         queryOne<{
@@ -979,8 +981,14 @@ export function registerFinanceRoutes(app: Express): void {
         return;
       }
 
-      const targetStudentId = req.user!.primaryRole === 'student' ? req.user!.id : requestedStudentId;
-      if (req.user!.primaryRole === 'guardian') {
+      const isStudent = hasRole(req.user, 'student');
+      const isGuardian = hasRole(req.user, 'guardian');
+      const targetStudentId = isStudent && (!isGuardian || requestedStudentId === req.user!.id) ? req.user!.id : requestedStudentId;
+      if (targetStudentId !== req.user!.id) {
+        if (!isGuardian) {
+          res.status(403).json({ error: 'Forbidden: Cannot pay fees for another student.' });
+          return;
+        }
         const link = await queryOne(
           'SELECT id FROM guardian_links WHERE guardian_user_id = ? AND student_user_id = ? AND organization_id = ? AND can_view_payments = 1',
           [req.user!.id, targetStudentId, orgId]
@@ -1171,23 +1179,28 @@ export function registerFinanceRoutes(app: Express): void {
         return;
       }
 
-      if (txn.payment_method === 'bank_transfer' && !FINANCE_ROLES.includes(req.user!.primaryRole)) {
+      const hasFinanceRole = FINANCE_ROLES.some((r) => hasRole(req.user, r));
+      if (txn.payment_method === 'bank_transfer' && !hasFinanceRole) {
         res.status(403).json({ error: 'Bank transfers must be verified by an institution accountant or administrator.' });
         return;
       }
 
-      if (req.user!.primaryRole === 'student' && Number(txn.student_user_id) !== req.user!.id) {
-        res.status(403).json({ error: 'Forbidden.' });
-        return;
-      }
-      if (req.user!.primaryRole === 'guardian') {
-        const link = await queryOne(
-          'SELECT id FROM guardian_links WHERE guardian_user_id = ? AND student_user_id = ? AND organization_id = ?',
-          [req.user!.id, txn.student_user_id, orgId]
-        );
-        if (!link) {
-          res.status(403).json({ error: 'Forbidden.' });
-          return;
+      if (!hasFinanceRole) {
+        const ownsAsStudent = hasRole(req.user, 'student') && Number(txn.student_user_id) === req.user!.id;
+        if (!ownsAsStudent) {
+          if (hasRole(req.user, 'guardian')) {
+            const link = await queryOne(
+              'SELECT id FROM guardian_links WHERE guardian_user_id = ? AND student_user_id = ? AND organization_id = ?',
+              [req.user!.id, txn.student_user_id, orgId]
+            );
+            if (!link) {
+              res.status(403).json({ error: 'Forbidden.' });
+              return;
+            }
+          } else {
+            res.status(403).json({ error: 'Forbidden.' });
+            return;
+          }
         }
       }
 
@@ -1393,22 +1406,31 @@ export function registerFinanceRoutes(app: Express): void {
   app.get('/api/payments/transactions', requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
-      const role = req.user!.primaryRole;
+      const hasFinanceRole = FINANCE_ROLES.some((r) => hasRole(req.user, r));
 
       let whereClause = 'WHERE pt.organization_id = ?';
       const params: Array<string | number> = [orgId];
 
-      if (role === 'student') {
-        whereClause += ' AND pt.student_user_id = ?';
-        params.push(req.user!.id);
-      } else if (role === 'guardian') {
-        whereClause += ` AND pt.student_user_id IN (
-          SELECT student_user_id FROM guardian_links WHERE guardian_user_id = ? AND organization_id = ? AND can_view_payments = 1
-        )`;
-        params.push(req.user!.id, orgId);
-      } else if (!FINANCE_ROLES.includes(role)) {
-        res.status(403).json({ error: 'Forbidden.' });
-        return;
+      if (!hasFinanceRole) {
+        const isStudent = hasRole(req.user, 'student');
+        const isGuardian = hasRole(req.user, 'guardian');
+        if (isStudent && isGuardian) {
+          whereClause += ` AND (pt.student_user_id = ? OR pt.student_user_id IN (
+            SELECT student_user_id FROM guardian_links WHERE guardian_user_id = ? AND organization_id = ? AND can_view_payments = 1
+          ))`;
+          params.push(req.user!.id, req.user!.id, orgId);
+        } else if (isStudent) {
+          whereClause += ' AND pt.student_user_id = ?';
+          params.push(req.user!.id);
+        } else if (isGuardian) {
+          whereClause += ` AND pt.student_user_id IN (
+            SELECT student_user_id FROM guardian_links WHERE guardian_user_id = ? AND organization_id = ? AND can_view_payments = 1
+          )`;
+          params.push(req.user!.id, orgId);
+        } else {
+          res.status(403).json({ error: 'Forbidden.' });
+          return;
+        }
       }
 
       const transactions = await queryAll(
@@ -1456,19 +1478,23 @@ export function registerFinanceRoutes(app: Express): void {
         return;
       }
 
-      const role = req.user!.primaryRole;
-      if (role === 'student' && Number(txn.student_user_id) !== req.user!.id) {
-        res.status(403).json({ error: 'Forbidden.' });
-        return;
-      }
-      if (role === 'guardian') {
-        const link = await queryOne(
-          'SELECT id FROM guardian_links WHERE guardian_user_id = ? AND student_user_id = ? AND organization_id = ? AND can_view_payments = 1',
-          [req.user!.id, txn.student_user_id as number, orgId]
-        );
-        if (!link) {
-          res.status(403).json({ error: 'Forbidden.' });
-          return;
+      const hasFinanceRole = FINANCE_ROLES.some((r) => hasRole(req.user, r));
+      if (!hasFinanceRole) {
+        const ownsAsStudent = hasRole(req.user, 'student') && Number(txn.student_user_id) === req.user!.id;
+        if (!ownsAsStudent) {
+          if (hasRole(req.user, 'guardian')) {
+            const link = await queryOne(
+              'SELECT id FROM guardian_links WHERE guardian_user_id = ? AND student_user_id = ? AND organization_id = ? AND can_view_payments = 1',
+              [req.user!.id, txn.student_user_id as number, orgId]
+            );
+            if (!link) {
+              res.status(403).json({ error: 'Forbidden.' });
+              return;
+            }
+          } else {
+            res.status(403).json({ error: 'Forbidden.' });
+            return;
+          }
         }
       }
 

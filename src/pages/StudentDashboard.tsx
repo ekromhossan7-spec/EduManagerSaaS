@@ -969,7 +969,10 @@ export function StudentDashboard() {
               <p className="text-2xl font-semibold font-mono text-slate-900 tabular-nums mt-2">
                 {loading ? '—' : profile?.student_code || '—'}
               </p>
-              <p className="text-xs text-slate-500 mt-0.5 font-mono">Roll: {profile?.roll_number || '—'}</p>
+              <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                Roll: {profile?.roll_number || '—'}
+                {user?.loginUserId ? ` · User ID: ${user.loginUserId}` : ''}
+              </p>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-5">
               <div className="flex items-center justify-between text-xs font-medium text-slate-500">

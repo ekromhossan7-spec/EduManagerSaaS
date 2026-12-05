@@ -49,6 +49,7 @@ export interface AuthenticatedUser {
   currency: string;
   fullName: string;
   email: string;
+  loginUserId: string;
   status: string;
   emailVerified: boolean;
   pendingEmail: string | null;
@@ -56,6 +57,11 @@ export interface AuthenticatedUser {
   primaryRole: RoleName;
   canCustomizeUi: boolean;
   subscription?: AuthSubscriptionSummary | null;
+}
+
+export function hasRole(user: AuthenticatedUser | undefined, ...allowed: RoleName[]): boolean {
+  if (!user) return false;
+  return allowed.some((r) => user.roles.includes(r));
 }
 
 export interface AuthRequest extends Request {
@@ -138,7 +144,8 @@ export async function hasSuperAdminInDb(executor?: SqlExecutor): Promise<boolean
     `SELECT COUNT(*) as count
      FROM user_roles ur
      JOIN roles r ON r.id = ur.role_id
-     WHERE r.name = 'super_admin'`,
+     JOIN users u ON u.id = ur.user_id
+     WHERE r.name = 'super_admin' AND COALESCE(u.is_deleted, 0) = 0`,
     [],
     executor
   );
@@ -150,8 +157,10 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
     id: number;
     organization_id: number | null;
     full_name: string;
-    email: string;
+    email: string | null;
+    login_user_id: string | null;
     status: string;
+    is_deleted: number;
     email_verified: number;
     pending_email: string | null;
     org_name: string | null;
@@ -166,8 +175,10 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
        u.id,
        u.organization_id,
        u.full_name,
-       u.email,
+       COALESCE(u.email, '') as email,
+       COALESCE(u.login_user_id, '') as login_user_id,
        u.status,
+       COALESCE(u.is_deleted, 0) as is_deleted,
        u.email_verified,
        u.pending_email,
        o.name as org_name,
@@ -183,7 +194,7 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
     [userId]
   );
 
-  if (!userRow) return null;
+  if (!userRow || Number(userRow.is_deleted) === 1) return null;
 
   const [roleRows, permRow] = await Promise.all([
     queryAll<{ name: RoleName }>(
@@ -200,17 +211,20 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
   ]);
 
   const roles = roleRows.map((r) => r.name);
-  const primaryRole = ALL_ROLES.find((r) => roles.includes(r)) || 'student';
+  const primaryRole = (ALL_ROLES.find((r) => roles.includes(r)) || 'unassigned') as RoleName;
   const canCustomizeUi =
-    primaryRole === 'super_admin' ||
-    (primaryRole === 'academic_admin' &&
+    roles.includes('super_admin') ||
+    (roles.includes('academic_admin') &&
       userRow.organization_id !== null &&
       permRow !== undefined &&
       Number(permRow.organization_id) === Number(userRow.organization_id) &&
       Number(permRow.can_customize_ui) === 1);
 
   let subscription: AuthSubscriptionSummary | null = null;
-  if (userRow.organization_id !== null && ['org_owner', 'org_admin', 'academic_admin'].includes(primaryRole)) {
+  if (
+    userRow.organization_id !== null &&
+    roles.some((r) => ['org_owner', 'org_admin', 'academic_admin'].includes(r))
+  ) {
     const subRow = await queryOne<{
       plan_name: string;
       status: string;
@@ -266,7 +280,8 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
     organizationBrandColor: userRow.org_brand_color || '#1d4ed8',
     currency: userRow.currency || 'BDT',
     fullName: userRow.full_name,
-    email: userRow.email,
+    email: userRow.email || '',
+    loginUserId: userRow.login_user_id || '',
     status: userRow.status,
     emailVerified: Number(userRow.email_verified) === 1,
     pendingEmail: userRow.pending_email,

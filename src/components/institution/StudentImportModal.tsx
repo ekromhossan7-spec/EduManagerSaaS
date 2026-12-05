@@ -27,6 +27,14 @@ interface PreviewResponse {
   rows: PreviewRow[];
 }
 
+interface ImportedCredentialRow {
+  userId: number;
+  fullName: string;
+  studentCode: string;
+  loginUserId: string;
+  temporaryPassword: string;
+}
+
 export const StudentImportModal: React.FC<StudentImportModalProps> = ({
   open,
   onClose,
@@ -40,6 +48,7 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successSummary, setSuccessSummary] = useState<string | null>(null);
+  const [importedCredentials, setImportedCredentials] = useState<ImportedCredentialRow[]>([]);
 
   const handleClose = () => {
     setCsvText('');
@@ -47,6 +56,7 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
     setPreviewData(null);
     setError(null);
     setSuccessSummary(null);
+    setImportedCredentials([]);
     onClose();
   };
 
@@ -68,7 +78,6 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
     const headers = [
       'full_name',
       'email',
-      'password',
       'student_code',
       'admission_number',
       'class_code',
@@ -85,10 +94,9 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
     ];
     const sample = [
       'Nusrat Jahan',
-      'nusrat.st@school.edu.bd',
-      'Student123',
-      'ST-2026-001',
-      'ADM-2026-001',
+      '',
+      '20260001',
+      'ADM-2026-0001',
       classes[0]?.code || 'CLS-06',
       'A',
       '12',
@@ -106,6 +114,17 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
       accessor: (r: Array<string | number>) => r[idx] ?? '',
     }));
     exportToCsv('students-import-template.csv', columns, [sample]);
+  };
+
+  const handleDownloadImportedCredentials = () => {
+    if (importedCredentials.length === 0) return;
+    const cols: CsvColumnDef<ImportedCredentialRow>[] = [
+      { header: 'student_name', accessor: (r) => r.fullName },
+      { header: 'student_id', accessor: (r) => r.studentCode },
+      { header: 'login_user_id', accessor: (r) => r.loginUserId },
+      { header: 'temporary_password', accessor: (r) => r.temporaryPassword },
+    ];
+    exportToCsv(`student-login-credentials-${new Date().toISOString().slice(0, 10)}.csv`, cols, importedCredentials);
   };
 
   const handlePreview = async (e: React.FormEvent) => {
@@ -134,14 +153,17 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
-      const res = await apiFetch<{ importedCount: number; skippedCount: number; message: string }>(
-        '/api/org/bulk/import-users',
-        {
-          method: 'POST',
-          body: JSON.stringify({ kind: 'student', csvText }),
-        }
-      );
+      const res = await apiFetch<{
+        importedCount: number;
+        skippedCount: number;
+        generatedCredentials?: ImportedCredentialRow[];
+        message: string;
+      }>('/api/org/bulk/import-users', {
+        method: 'POST',
+        body: JSON.stringify({ kind: 'student', csvText }),
+      });
       setSuccessSummary(res.message || `Successfully imported ${res.importedCount} student(s).`);
+      setImportedCredentials(res.generatedCredentials || []);
       setStep('done');
       await onSuccess();
     } catch (err: unknown) {
@@ -156,14 +178,14 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
       {step === 'upload' && (
         <form onSubmit={handlePreview} className="space-y-4">
           <p className="text-xs text-slate-600">
-            Upload a CSV spreadsheet or paste rows to admit multiple students simultaneously with validation.
+            Upload a CSV spreadsheet or paste rows to admit multiple students simultaneously. Student Email is optional, Student ID is numeric-only (auto-generated if blank), and 8–10 digit Login User IDs &amp; temporary passwords are generated automatically.
           </p>
 
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md p-3">
             <div>
               <p className="text-xs font-medium text-slate-800">CSV Template &amp; Fields</p>
               <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                full_name, email, password, student_code, admission_number, class_code, section_name, roll_number, gender, guardian_phone, present_address
+                full_name, email (optional), student_code (digits, optional), admission_number, class_code, section_name, roll_number, gender, guardian_phone, present_address
               </p>
             </div>
             <button
@@ -254,7 +276,7 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
                 <tr>
                   <th className="px-3 py-2">Row</th>
                   <th className="px-3 py-2">Student Name</th>
-                  <th className="px-3 py-2">Email</th>
+                  <th className="px-3 py-2">Email (Optional)</th>
                   <th className="px-3 py-2">Student ID</th>
                   <th className="px-3 py-2">Class</th>
                   <th className="px-3 py-2">Validation Status</th>
@@ -265,8 +287,8 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
                   <tr key={i} className={r.errors.length > 0 ? 'bg-red-50/50' : ''}>
                     <td className="px-3 py-2 font-mono">{r.rowNum}</td>
                     <td className="px-3 py-2 font-medium">{r.fullName || '—'}</td>
-                    <td className="px-3 py-2 font-mono">{r.email || '—'}</td>
-                    <td className="px-3 py-2 font-mono">{r.studentCode || '—'}</td>
+                    <td className="px-3 py-2 font-mono">{r.email || 'Optional'}</td>
+                    <td className="px-3 py-2 font-mono">{r.studentCode || 'Auto'}</td>
                     <td className="px-3 py-2">{r.className || '—'}</td>
                     <td className="px-3 py-2">
                       {r.errors.length === 0 ? (
@@ -317,15 +339,56 @@ export const StudentImportModal: React.FC<StudentImportModalProps> = ({
       )}
 
       {step === 'done' && (
-        <div className="space-y-4 text-center py-4">
-          <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
-            <CheckCircle2 className="w-6 h-6" />
-          </div>
-          <div>
-            <h3 className="text-base font-semibold text-slate-900">Student Import Complete</h3>
+        <div className="space-y-4 py-2">
+          <div className="text-center">
+            <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-semibold text-slate-900 mt-3">Student Import Complete</h3>
             <p className="text-xs text-slate-600 mt-1">{successSummary}</p>
           </div>
-          <div className="pt-2">
+
+          {importedCredentials.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-800">
+                  Generated Student Login Credentials ({importedCredentials.length})
+                </p>
+                <button
+                  type="button"
+                  onClick={handleDownloadImportedCredentials}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Credentials CSV</span>
+                </button>
+              </div>
+              <div className="border border-slate-200 rounded-md max-h-56 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-100 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2">Student Name</th>
+                      <th className="px-3 py-2">Numeric Student ID</th>
+                      <th className="px-3 py-2">Login User ID</th>
+                      <th className="px-3 py-2">Temporary Password</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {importedCredentials.map((cred) => (
+                      <tr key={cred.userId}>
+                        <td className="px-3 py-1.5 font-medium text-slate-900">{cred.fullName}</td>
+                        <td className="px-3 py-1.5 font-mono text-slate-700">{cred.studentCode}</td>
+                        <td className="px-3 py-1.5 font-mono font-semibold text-blue-700">{cred.loginUserId}</td>
+                        <td className="px-3 py-1.5 font-mono text-slate-900">{cred.temporaryPassword}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="pt-2 text-center">
             <button
               type="button"
               onClick={handleClose}

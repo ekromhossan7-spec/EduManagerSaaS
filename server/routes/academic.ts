@@ -5,6 +5,7 @@ import {
   ACADEMIC_ROLES,
   getClientIp,
   hashPassword,
+  hasRole,
   loadUserById,
   logActivity,
   logAuditEvent,
@@ -17,6 +18,9 @@ import {
 } from '../auth.ts';
 import {
   checkOrgUserLimit,
+  generateTemporaryPassword,
+  generateUniqueStudentCode,
+  generateUniqueStudentLoginUserId,
   getInstitutionSettings,
   getTodayIsoDate,
   isValidEmail,
@@ -700,13 +704,22 @@ export function registerAcademicRoutes(app: Express): void {
       const subjectType = sanitizeText(req.body?.subjectType, 30).toLowerCase() || 'compulsory';
       const classId = req.body?.classId ? Number(req.body.classId) : null;
       const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
-      const defaultFullMarks = Number(req.body?.defaultFullMarks ?? 100);
+      const rawFullMarks = req.body?.defaultFullMarks !== undefined ? Number(req.body.defaultFullMarks) : 100;
       const defaultPassMarks = Number(req.body?.defaultPassMarks ?? 33);
 
       if (!name || !code) {
         res.status(400).json({ error: 'Subject name and code are required.' });
         return;
       }
+      if (rawFullMarks !== 100) {
+        res.status(400).json({ error: 'Each subject must have Full Marks of 100.' });
+        return;
+      }
+      if (!Number.isFinite(defaultPassMarks) || defaultPassMarks < 0 || defaultPassMarks > 100) {
+        res.status(400).json({ error: 'Pass marks must be between 0 and 100.' });
+        return;
+      }
+      const defaultFullMarks = 100;
 
       if (classId !== null) {
         const cls = await queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [classId, orgId]);
@@ -770,13 +783,22 @@ export function registerAcademicRoutes(app: Express): void {
         req.body?.status === 'active' || req.body?.status === 'inactive'
           ? req.body.status
           : String(existing.status || 'active');
-      const defaultFullMarks = req.body?.defaultFullMarks !== undefined ? Number(req.body.defaultFullMarks) : Number(existing.default_full_marks);
+      const rawFullMarks = req.body?.defaultFullMarks !== undefined ? Number(req.body.defaultFullMarks) : 100;
       const defaultPassMarks = req.body?.defaultPassMarks !== undefined ? Number(req.body.defaultPassMarks) : Number(existing.default_pass_marks);
 
       if (!name || !code) {
         res.status(400).json({ error: 'Subject name and code are required.' });
         return;
       }
+      if (rawFullMarks !== 100) {
+        res.status(400).json({ error: 'Each subject must have Full Marks of 100.' });
+        return;
+      }
+      if (!Number.isFinite(defaultPassMarks) || defaultPassMarks < 0 || defaultPassMarks > 100) {
+        res.status(400).json({ error: 'Pass marks must be between 0 and 100.' });
+        return;
+      }
+      const defaultFullMarks = 100;
 
       if (classId !== null) {
         const cls = await queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [classId, orgId]);
@@ -840,9 +862,19 @@ export function registerAcademicRoutes(app: Express): void {
       const sectionId = req.body?.sectionId ? Number(req.body.sectionId) : null;
       const subjectId = Number(req.body?.subjectId);
       const teacherId = req.body?.teacherId ? Number(req.body.teacherId) : null;
-      const fullMarks = Number(req.body?.fullMarks ?? 100);
+      const rawFullMarks = req.body?.fullMarks !== undefined ? Number(req.body.fullMarks) : 100;
       const passMarks = Number(req.body?.passMarks ?? 33);
       const weightage = Number(req.body?.weightage ?? 100);
+
+      if (rawFullMarks !== 100) {
+        res.status(400).json({ error: 'Each subject must have Full Marks of 100.' });
+        return;
+      }
+      if (!Number.isFinite(passMarks) || passMarks < 0 || passMarks > 100) {
+        res.status(400).json({ error: 'Pass marks must be between 0 and 100.' });
+        return;
+      }
+      const fullMarks = 100;
 
       const cls = await queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [classId, orgId]);
       const subj = await queryOne('SELECT id FROM subjects WHERE id = ? AND organization_id = ?', [subjectId, orgId]);
@@ -922,9 +954,19 @@ export function registerAcademicRoutes(app: Express): void {
       const sectionId = req.body?.sectionId !== undefined ? (req.body.sectionId ? Number(req.body.sectionId) : null) : (existing.section_id ? Number(existing.section_id) : null);
       const subjectId = req.body?.subjectId !== undefined ? Number(req.body.subjectId) : Number(existing.subject_id);
       const teacherId = req.body?.teacherId !== undefined ? (req.body.teacherId ? Number(req.body.teacherId) : null) : (existing.teacher_id ? Number(existing.teacher_id) : null);
-      const fullMarks = req.body?.fullMarks !== undefined ? Number(req.body.fullMarks) : Number(existing.full_marks);
+      const rawFullMarks = req.body?.fullMarks !== undefined ? Number(req.body.fullMarks) : 100;
       const passMarks = req.body?.passMarks !== undefined ? Number(req.body.passMarks) : Number(existing.pass_marks);
       const weightage = req.body?.weightage !== undefined ? Number(req.body.weightage) : Number(existing.weightage);
+
+      if (rawFullMarks !== 100) {
+        res.status(400).json({ error: 'Each subject must have Full Marks of 100.' });
+        return;
+      }
+      if (!Number.isFinite(passMarks) || passMarks < 0 || passMarks > 100) {
+        res.status(400).json({ error: 'Pass marks must be between 0 and 100.' });
+        return;
+      }
+      const fullMarks = 100;
 
       const cls = await queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [classId, orgId]);
       const subj = await queryOne('SELECT id FROM subjects WHERE id = ? AND organization_id = ?', [subjectId, orgId]);
@@ -1007,7 +1049,7 @@ export function registerAcademicRoutes(app: Express): void {
       const status = sanitizeText(req.query.status, 20);
       const classId = req.query.classId ? Number(req.query.classId) : null;
 
-      let whereClause = 'WHERE u.organization_id = ?';
+      let whereClause = 'WHERE u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0';
       const params: Array<string | number> = [orgId];
 
       if (role && role !== 'super_admin') {
@@ -1016,9 +1058,9 @@ export function registerAcademicRoutes(app: Express): void {
       }
       if (search) {
         whereClause +=
-          " AND (LOWER(u.full_name) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(COALESCE(sp.student_code, '')) LIKE ? OR LOWER(COALESCE(sp.admission_number, '')) LIKE ? OR LOWER(COALESCE(sp.roll_number, '')) LIKE ?)";
+          " AND (LOWER(u.full_name) LIKE ? OR LOWER(COALESCE(u.email, '')) LIKE ? OR LOWER(COALESCE(u.login_user_id, '')) LIKE ? OR LOWER(COALESCE(sp.student_code, '')) LIKE ? OR LOWER(COALESCE(sp.admission_number, '')) LIKE ? OR LOWER(COALESCE(sp.roll_number, '')) LIKE ?)";
         const like = `%${search}%`;
-        params.push(like, like, like, like, like);
+        params.push(like, like, like, like, like, like);
       }
       if (status === 'active' || status === 'inactive') {
         whereClause += ' AND u.status = ?';
@@ -1032,7 +1074,7 @@ export function registerAcademicRoutes(app: Express): void {
       const [rawUsers, settings] = await Promise.all([
         queryAll<Record<string, unknown>>(
           `SELECT
-             u.id, u.full_name, u.email, u.status, u.created_at,
+             u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id, u.status, u.created_at,
              COALESCE(NULLIF(u.mobile, ''), NULLIF(tp.mobile, ''), NULLIF(sp.guardian_phone, ''), '') as mobile,
              r.name as role, r.display_name as role_display,
              tp.employee_code, tp.designation, tp.department, tp.qualification, tp.mobile as teacher_mobile, tp.address as teacher_address, tp.hire_date,
@@ -1178,35 +1220,33 @@ export function registerAcademicRoutes(app: Express): void {
   app.get('/api/org/students/next-codes', requireAuth, requireRole([...ORG_ADMIN_ROLES, 'academic_admin']), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
-      const [settings, countRow] = await Promise.all([
+      const [settings, countRow, studentCode, loginUserId] = await Promise.all([
         getInstitutionSettings(orgId),
         queryOne<{ cnt: number; max_id: number }>(
           `SELECT COUNT(*) as cnt, COALESCE(MAX(id), 0) as max_id FROM student_profiles WHERE organization_id = ?`,
           [orgId]
         ),
+        generateUniqueStudentCode(orgId),
+        generateUniqueStudentLoginUserId(orgId),
       ]);
       const seq = Number(countRow?.cnt ?? 0) + 1;
       const year = new Date().getFullYear();
-      const idPrefix = settings.studentConfig.studentIdPrefix || 'ST-';
       const admPrefix = settings.studentConfig.admissionNumberPrefix || 'ADM-';
-
-      let studentCode = `${idPrefix}${String(seq).padStart(4, '0')}`;
       let admissionNumber = `${admPrefix}${year}-${String(seq).padStart(4, '0')}`;
 
       let attempts = 0;
       while (attempts < 15) {
         const exists = await queryOne(
-          'SELECT id FROM student_profiles WHERE organization_id = ? AND (student_code = ? OR admission_number = ?)',
-          [orgId, studentCode, admissionNumber]
+          'SELECT id FROM student_profiles WHERE organization_id = ? AND admission_number = ?',
+          [orgId, admissionNumber]
         );
         if (!exists) break;
         const bump = seq + attempts + 1 + Number(countRow?.max_id ?? 0);
-        studentCode = `${idPrefix}${String(bump).padStart(4, '0')}`;
         admissionNumber = `${admPrefix}${year}-${String(bump).padStart(4, '0')}`;
         attempts++;
       }
 
-      res.json({ studentCode, admissionNumber });
+      res.json({ studentCode, admissionNumber, loginUserId });
     } catch (err) {
       console.error('Generate next student codes failed:', err);
       res.status(500).json({ error: 'Failed to generate student ID.' });
@@ -1229,7 +1269,7 @@ export function registerAcademicRoutes(app: Express): void {
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const effDateExpr = "COALESCE(NULLIF(sp.admission_date, ''), substr(u.created_at, 1, 10))";
 
-      let statsWhere = "WHERE u.organization_id = ? AND r.name = 'student'";
+      let statsWhere = "WHERE u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0 AND r.name = 'student'";
       const statsParams: Array<string | number> = [orgId];
       if (dateFrom) {
         statsWhere += ` AND ${effDateExpr} >= ?`;
@@ -1278,9 +1318,9 @@ export function registerAcademicRoutes(app: Express): void {
       }
       if (search) {
         listWhere +=
-          " AND (LOWER(u.full_name) LIKE ? OR LOWER(COALESCE(sp.full_name_en, '')) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(COALESCE(sp.student_code, '')) LIKE ? OR LOWER(COALESCE(sp.admission_number, '')) LIKE ? OR LOWER(COALESCE(sp.roll_number, '')) LIKE ? OR LOWER(COALESCE(sp.guardian_phone, '')) LIKE ? OR LOWER(COALESCE(sp.father_name, '')) LIKE ?)";
+          " AND (LOWER(u.full_name) LIKE ? OR LOWER(COALESCE(sp.full_name_en, '')) LIKE ? OR LOWER(COALESCE(u.email, '')) LIKE ? OR LOWER(COALESCE(u.login_user_id, '')) LIKE ? OR LOWER(COALESCE(sp.student_code, '')) LIKE ? OR LOWER(COALESCE(sp.admission_number, '')) LIKE ? OR LOWER(COALESCE(sp.roll_number, '')) LIKE ? OR LOWER(COALESCE(sp.guardian_phone, '')) LIKE ? OR LOWER(COALESCE(sp.father_name, '')) LIKE ?)";
         const like = `%${search}%`;
-        listParams.push(like, like, like, like, like, like, like, like);
+        listParams.push(like, like, like, like, like, like, like, like, like);
       }
 
       const newAdmissionsCond =
@@ -1319,7 +1359,7 @@ export function registerAcademicRoutes(app: Express): void {
         ),
         queryAll<Record<string, unknown>>(
           `SELECT
-             u.id, u.full_name, u.email, u.status, u.created_at,
+             u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id, u.status, u.created_at,
              COALESCE(NULLIF(u.mobile, ''), NULLIF(sp.guardian_phone, ''), NULLIF(sp.father_mobile, ''), '') as mobile,
              r.name as role, r.display_name as role_display,
              sp.student_code, sp.admission_number, sp.roll_number, sp.full_name_en,
@@ -1383,11 +1423,12 @@ export function registerAcademicRoutes(app: Express): void {
 
       const fullName = sanitizeText(req.body?.fullName, 120);
       const email = sanitizeText(req.body?.email, 160).toLowerCase();
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
       const role = sanitizeText(req.body?.role, 30) as RoleName;
       const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
 
-      const allowedCreatableRoles: RoleName[] = ORG_ADMIN_ROLES.includes(req.user!.primaryRole)
+      const isOrgAdminActor = ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r));
+      const allowedCreatableRoles: RoleName[] = isOrgAdminActor
         ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'student', 'guardian']
         : ['teacher', 'student', 'guardian'];
 
@@ -1399,31 +1440,63 @@ export function registerAcademicRoutes(app: Express): void {
         res.status(400).json({ error: 'Full name must be at least 2 characters.' });
         return;
       }
-      if (!isValidEmail(email)) {
-        res.status(400).json({ error: 'Valid email address is required.' });
-        return;
-      }
-      if (password.length < 8) {
-        res.status(400).json({ error: 'Password must be at least 8 characters.' });
-        return;
+
+      if (role !== 'student') {
+        if (!isValidEmail(email)) {
+          res.status(400).json({ error: 'Valid email address is required.' });
+          return;
+        }
+        if (rawPassword.length < 8) {
+          res.status(400).json({ error: 'Password must be at least 8 characters.' });
+          return;
+        }
+      } else {
+        if (email && !isValidEmail(email)) {
+          res.status(400).json({ error: 'Please enter a valid email address or leave it blank.' });
+          return;
+        }
+        if (rawPassword && rawPassword.length < 8) {
+          res.status(400).json({ error: 'Password must be at least 8 characters if specified.' });
+          return;
+        }
       }
 
-      const dup = await queryOne('SELECT id FROM users WHERE email = ?', [email]);
-      if (dup) {
-        res.status(409).json({ error: 'An account with this email already exists.' });
-        return;
+      if (email) {
+        const dup = await queryOne('SELECT id FROM users WHERE email = ? AND COALESCE(is_deleted, 0) = 0', [email]);
+        if (dup) {
+          res.status(409).json({ error: 'An account with this email already exists.' });
+          return;
+        }
+      }
+
+      const requestedStudentCode = role === 'student' ? sanitizeText(req.body?.studentCode, 40) : '';
+      if (role === 'student' && requestedStudentCode) {
+        if (!/^\d+$/.test(requestedStudentCode)) {
+          res.status(400).json({ error: 'Student ID must contain digits only.' });
+          return;
+        }
+        const dupCode = await queryOne(
+          'SELECT id FROM student_profiles WHERE organization_id = ? AND student_code = ?',
+          [orgId, requestedStudentCode]
+        );
+        if (dupCode) {
+          res.status(409).json({ error: `Student ID "${requestedStudentCode}" is already assigned in this institution.` });
+          return;
+        }
       }
 
       let classId: number | null = req.body?.classId ? Number(req.body.classId) : null;
       let sectionId: number | null = req.body?.sectionId ? Number(req.body.sectionId) : null;
       let sessionId: number | null = req.body?.sessionId ? Number(req.body.sessionId) : null;
+      let className = '';
 
       if (role === 'student' && classId) {
-        const cls = await queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [classId, orgId]);
+        const cls = await queryOne<{ id: number; name: string }>('SELECT id, name FROM classes WHERE id = ? AND organization_id = ?', [classId, orgId]);
         if (!cls) {
           res.status(403).json({ error: 'Selected class does not belong to your institution.' });
           return;
         }
+        className = cls.name;
         if (sectionId) {
           const sec = await queryOne('SELECT id FROM sections WHERE id = ? AND class_id = ? AND organization_id = ?', [sectionId, classId, orgId]);
           if (!sec) {
@@ -1468,18 +1541,23 @@ export function registerAcademicRoutes(app: Express): void {
         : 'active';
       const effectiveUserStatus = academicStatus === 'inactive' ? 'inactive' : status;
 
-      const passwordHash = hashPassword(password);
-
+      const effectivePassword = role === 'student' && !rawPassword ? generateTemporaryPassword(10) : rawPassword;
+      const passwordHash = hashPassword(effectivePassword);
       const mobileInput = sanitizeText(req.body?.mobile || req.body?.guardianPhone, 40);
-      const userId = await withTransaction(async (tx) => {
+
+      const createdOutcome = await withTransaction(async (tx) => {
+        const loginUserId = role === 'student' ? await generateUniqueStudentLoginUserId(orgId, tx) : null;
         const result = await execSql(
-          `INSERT INTO users (organization_id, full_name, email, mobile, password_hash, status, email_verified)
-           VALUES (?, ?, ?, ?, ?, ?, 1)`,
-          [orgId, fullName, email, mobileInput, passwordHash, effectiveUserStatus],
+          `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+          [orgId, fullName, email || null, loginUserId, mobileInput, passwordHash, effectiveUserStatus],
           tx
         );
         const createdId = result.lastInsertRowid;
         await setUserRole(createdId, role, tx);
+
+        let createdStudentCode = '';
+        let createdAdmissionNumber = '';
 
         if (role === 'teacher') {
           await execSql(
@@ -1499,10 +1577,11 @@ export function registerAcademicRoutes(app: Express): void {
           );
         } else if (role === 'student') {
           const settings = await getInstitutionSettings(orgId, tx);
-          const idPrefix = settings.studentConfig.studentIdPrefix || 'ST-';
           const admPrefix = settings.studentConfig.admissionNumberPrefix || 'ADM-';
-          const studentCode = sanitizeText(req.body?.studentCode, 40) || `${idPrefix}${String(createdId).padStart(4, '0')}`;
-          const admissionNumber = sanitizeText(req.body?.admissionNumber, 40) || `${admPrefix}${new Date().getFullYear()}-${String(createdId).padStart(4, '0')}`;
+          createdStudentCode = requestedStudentCode || (await generateUniqueStudentCode(orgId, tx));
+          createdAdmissionNumber =
+            sanitizeText(req.body?.admissionNumber, 40) ||
+            `${admPrefix}${new Date().getFullYear()}-${String(createdId).padStart(4, '0')}`;
           const rollNumber = sanitizeText(req.body?.rollNumber, 20) || String(createdId);
           const admissionDate = isValidIsoDate(req.body?.admissionDate) ? String(req.body.admissionDate).trim() : getTodayIsoDate();
           const admStatusRaw = sanitizeText(req.body?.admissionStatus, 20).toLowerCase();
@@ -1530,8 +1609,8 @@ export function registerAcademicRoutes(app: Express): void {
               classId,
               sectionId,
               sessionId,
-              studentCode,
-              admissionNumber,
+              createdStudentCode,
+              createdAdmissionNumber,
               rollNumber,
               sanitizeText(req.body?.fullNameEn, 120),
               admissionDate,
@@ -1594,9 +1673,16 @@ export function registerAcademicRoutes(app: Express): void {
           }
         }
 
-        return createdId;
+        return {
+          createdId,
+          loginUserId: loginUserId || '',
+          studentCode: createdStudentCode,
+          admissionNumber: createdAdmissionNumber,
+        };
       });
 
+      const userId = createdOutcome.createdId;
+      const orgRow = role === 'student' ? await queryOne<{ name: string }>('SELECT name FROM organizations WHERE id = ?', [orgId]) : null;
       const clientIp = getClientIp(req);
       await Promise.all([
         logActivity({
@@ -1606,7 +1692,7 @@ export function registerAcademicRoutes(app: Express): void {
           actorRole: req.user!.primaryRole,
           action: `Created ${role} account`,
           module: 'Users',
-          details: `${fullName} (${email})`,
+          details: `${fullName} (${email || createdOutcome.loginUserId})`,
         }),
         logAuditEvent({
           organizationId: orgId,
@@ -1615,7 +1701,7 @@ export function registerAcademicRoutes(app: Express): void {
           module: role === 'student' ? 'Student' : 'Users',
           entityType: role,
           entityId: userId,
-          entityLabel: `${fullName} (${email})`,
+          entityLabel: `${fullName} (${email || createdOutcome.loginUserId})`,
           fieldName: 'account',
           previousValue: '',
           newValue: `${role}:${status}`,
@@ -1624,7 +1710,23 @@ export function registerAcademicRoutes(app: Express): void {
         }),
       ]);
 
-      res.status(201).json({ user: await loadUserById(userId), message: 'Account created successfully.' });
+      res.status(201).json({
+        user: await loadUserById(userId),
+        ...(role === 'student'
+          ? {
+              generatedCredentials: {
+                loginUserId: createdOutcome.loginUserId,
+                temporaryPassword: effectivePassword,
+                studentCode: createdOutcome.studentCode,
+                admissionNumber: createdOutcome.admissionNumber,
+                fullName,
+                organizationName: orgRow?.name || '',
+                className,
+              },
+            }
+          : {}),
+        message: role === 'student' ? 'Student admitted and login credentials generated.' : 'Account created successfully.',
+      });
     } catch (err) {
       console.error('Org create user failed:', err);
       res.status(500).json({ error: 'Failed to create account.' });
@@ -1640,42 +1742,53 @@ export function registerAcademicRoutes(app: Express): void {
         res.status(404).json({ error: 'User not found in your institution.' });
         return;
       }
-      if (target.primaryRole === 'super_admin' || (target.primaryRole === 'org_owner' && req.user!.primaryRole !== 'org_owner')) {
+      if (hasRole(target, 'super_admin') || (hasRole(target, 'org_owner') && !hasRole(req.user, 'org_owner'))) {
         res.status(403).json({ error: 'Cannot modify this administrator account.' });
         return;
       }
 
-      const callerIsOrgAdmin = ORG_ADMIN_ROLES.includes(req.user!.primaryRole);
+      const callerIsOrgAdmin = ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r));
       const allowedManagedRoles: RoleName[] = callerIsOrgAdmin
         ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'student', 'guardian']
         : ['teacher', 'student', 'guardian'];
 
-      if (!callerIsOrgAdmin && !allowedManagedRoles.includes(target.primaryRole)) {
+      if (!callerIsOrgAdmin && !target.roles.some((r) => allowedManagedRoles.includes(r))) {
         res.status(403).json({ error: 'Academic Admins cannot modify institution-level admin or accountant accounts.' });
         return;
       }
 
       const requestedRole = req.body?.role !== undefined ? (sanitizeText(req.body.role, 30) as RoleName) : target.primaryRole;
-      const nextRole: RoleName = target.primaryRole === 'org_owner' ? 'org_owner' : requestedRole;
+      const nextRole: RoleName = hasRole(target, 'org_owner') ? 'org_owner' : requestedRole;
       if (nextRole !== target.primaryRole && !allowedManagedRoles.includes(nextRole)) {
         res.status(403).json({ error: 'You do not have permission to assign this role.' });
         return;
       }
 
       const fullName = req.body?.fullName !== undefined ? sanitizeText(req.body.fullName, 120) : target.fullName;
-      const email = req.body?.email !== undefined ? sanitizeText(req.body.email, 160).toLowerCase() : target.email;
+      const email = req.body?.email !== undefined ? sanitizeText(req.body.email, 160).toLowerCase() : (target.email || '');
       const status = req.body?.status === 'active' || req.body?.status === 'inactive' ? req.body.status : target.status;
       const userMobile = req.body?.mobile !== undefined ? sanitizeText(req.body.mobile, 40) : undefined;
+      const targetIsStudent = target.roles.includes('student') || nextRole === 'student';
 
-      if (!fullName || !isValidEmail(email)) {
-        res.status(400).json({ error: 'Valid name and email are required.' });
+      if (!fullName) {
+        res.status(400).json({ error: 'Valid name is required.' });
+        return;
+      }
+      if (!targetIsStudent && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Valid email is required.' });
+        return;
+      }
+      if (email && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Invalid email format.' });
         return;
       }
 
-      const dup = await queryOne('SELECT id FROM users WHERE email = ? AND id != ?', [email, targetId]);
-      if (dup) {
-        res.status(409).json({ error: 'Email already used.' });
-        return;
+      if (email) {
+        const dup = await queryOne('SELECT id FROM users WHERE email = ? AND id != ? AND COALESCE(is_deleted, 0) = 0', [email, targetId]);
+        if (dup) {
+          res.status(409).json({ error: 'Email already used.' });
+          return;
+        }
       }
 
       const corrId = crypto.randomUUID().slice(0, 12);
@@ -1687,7 +1800,7 @@ export function registerAcademicRoutes(app: Express): void {
             organizationId: orgId,
             actor: req.user!,
             actionType: 'UPDATE',
-            module: target.primaryRole === 'student' ? 'Student' : 'Users',
+            module: targetIsStudent ? 'Student' : 'Users',
             entityType: target.primaryRole,
             entityId: targetId,
             entityLabel: target.fullName,
@@ -1698,7 +1811,7 @@ export function registerAcademicRoutes(app: Express): void {
             ipAddress: clientIp,
           }, tx);
         }
-        if (email !== target.email) {
+        if ((email || '') !== (target.email || '')) {
           await logAuditEvent({
             organizationId: orgId,
             actor: req.user!,
@@ -1708,8 +1821,8 @@ export function registerAcademicRoutes(app: Express): void {
             entityId: targetId,
             entityLabel: fullName,
             fieldName: 'email',
-            previousValue: target.email,
-            newValue: email,
+            previousValue: target.email || '',
+            newValue: email || '',
             correlationId: corrId,
             ipAddress: clientIp,
           }, tx);
@@ -1759,13 +1872,13 @@ export function registerAcademicRoutes(app: Express): void {
         if (userMobile !== undefined) {
           await execSql(
             "UPDATE users SET full_name = ?, email = ?, mobile = ?, status = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
-            [fullName, email, userMobile, status, targetId, orgId],
+            [fullName, email || null, userMobile, status, targetId, orgId],
             tx
           );
         } else {
           await execSql(
             "UPDATE users SET full_name = ?, email = ?, status = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
-            [fullName, email, status, targetId, orgId],
+            [fullName, email || null, status, targetId, orgId],
             tx
           );
         }
@@ -1818,12 +1931,16 @@ export function registerAcademicRoutes(app: Express): void {
             [nextEmpCode, nextDesig, nextDept, nextQual, nextMobile, nextAddress, targetId, orgId],
             tx
           );
-        } else if (target.primaryRole === 'student') {
+        } else if (target.roles.includes('student')) {
           const prev = await queryOne<Record<string, unknown>>('SELECT * FROM student_profiles WHERE user_id = ?', [targetId], tx);
           const nextClassId = req.body?.classId !== undefined ? (req.body.classId ? Number(req.body.classId) : null) : (prev?.class_id ? Number(prev.class_id) : null);
           const nextSectionId = req.body?.sectionId !== undefined ? (req.body.sectionId ? Number(req.body.sectionId) : null) : (prev?.section_id ? Number(prev.section_id) : null);
-          const nextSessionId = req.body?.sessionId !== undefined ? (req.body.sessionId ? Number(req.body.sessionId) : null) : (prev?.session_id ? Number(prev.session_id) : null);
-          const nextStudentCode = req.body?.studentCode !== undefined ? (sanitizeText(req.body.studentCode, 40) || String(prev?.student_code || '')) : String(prev?.student_code || '');
+          const nextSessionId = req.body?.sessionId !== undefined ? (req.body.sessionId ? Number(req.body.session_id) : null) : (prev?.session_id ? Number(prev.session_id) : null);
+          const requestedEditCode = req.body?.studentCode !== undefined ? sanitizeText(req.body.studentCode, 40) : '';
+          if (requestedEditCode && !/^\d+$/.test(requestedEditCode)) {
+            throw new Error('Student ID must contain digits only.');
+          }
+          const nextStudentCode = requestedEditCode || String(prev?.student_code || '');
           const nextAdmissionNumber = req.body?.admissionNumber !== undefined ? (sanitizeText(req.body.admissionNumber, 40) || String(prev?.admission_number || '')) : String(prev?.admission_number || '');
           const nextRoll = req.body?.rollNumber !== undefined ? sanitizeText(req.body.rollNumber, 20) : String(prev?.roll_number || '');
           const nextGuardianPhone = req.body?.guardianPhone !== undefined ? sanitizeText(req.body.guardianPhone, 40) : String(prev?.guardian_phone || '');
@@ -2091,11 +2208,9 @@ export function registerAcademicRoutes(app: Express): void {
       res.json({ user: await loadUserById(targetId), message: 'User updated successfully.' });
     } catch (err) {
       console.error('Org update user failed:', err);
-      const message = err instanceof Error && err.message.includes('does not belong')
+      const message = err instanceof Error && (err.message.includes('does not belong') || err.message.includes('digits only') || err.message.includes('Logo'))
         ? err.message
-        : err instanceof Error && err.message.includes('Logo')
-          ? err.message
-          : 'Failed to update user.';
+        : 'Failed to update user.';
       res.status(message === 'Failed to update user.' ? 500 : 400).json({ error: message });
     }
   });
@@ -2111,7 +2226,7 @@ export function registerAcademicRoutes(app: Express): void {
       }
 
       const target = await loadUserById(targetId);
-      if (!target || target.organizationId !== orgId || target.primaryRole === 'super_admin') {
+      if (!target || target.organizationId !== orgId || hasRole(target, 'super_admin')) {
         res.status(404).json({ error: 'User not found in your institution.' });
         return;
       }
@@ -2148,16 +2263,38 @@ export function registerAcademicRoutes(app: Express): void {
       const orgId = req.user!.organizationId!;
       const targetId = Number(req.params.id);
       const target = await loadUserById(targetId);
-      if (!target || target.organizationId !== orgId || target.primaryRole === 'org_owner' || target.id === req.user!.id) {
+      if (!target || target.organizationId !== orgId || hasRole(target, 'org_owner') || target.id === req.user!.id) {
         res.status(403).json({ error: 'Cannot delete this account.' });
         return;
       }
-      const callerIsOrgAdmin = ORG_ADMIN_ROLES.includes(req.user!.primaryRole);
-      if (!callerIsOrgAdmin && !['student', 'guardian'].includes(target.primaryRole)) {
+      const callerIsOrgAdmin = ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r));
+      if (!callerIsOrgAdmin && !target.roles.every((r) => ['student', 'guardian'].includes(r))) {
         res.status(403).json({ error: 'Academic Admins can only remove student or guardian records.' });
         return;
       }
-      await execSql('DELETE FROM users WHERE id = ? AND organization_id = ?', [targetId, orgId]);
+      const linkedChecks = await Promise.all([
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_profiles WHERE user_id = ?', [targetId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_enrollments WHERE student_user_id = ?', [targetId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM marks WHERE student_user_id = ? OR entered_by_user_id = ?', [targetId, targetId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM results WHERE student_user_id = ?', [targetId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM promotion_records WHERE student_user_id = ?', [targetId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM payment_transactions WHERE student_user_id = ? OR collected_by_user_id = ?', [targetId, targetId]),
+      ]);
+      const hasLinked = linkedChecks.some((r) => Number(r?.c ?? 0) > 0);
+      await withTransaction(async (tx) => {
+        await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId], tx);
+        await execSql('DELETE FROM user_roles WHERE user_id = ?', [targetId], tx);
+        await execSql('DELETE FROM ui_customization_permissions WHERE user_id = ?', [targetId], tx);
+        if (hasLinked) {
+          await execSql(
+            `UPDATE users SET is_deleted = 1, deleted_at = datetime('now'), status = 'inactive', email = NULL, login_user_id = NULL, password_hash = '!DELETED!', updated_at = datetime('now') WHERE id = ? AND organization_id = ?`,
+            [targetId, orgId],
+            tx
+          );
+        } else {
+          await execSql('DELETE FROM users WHERE id = ? AND organization_id = ?', [targetId, orgId], tx);
+        }
+      });
       await logAuditEvent({
         organizationId: orgId,
         actor: req.user!,
@@ -2165,10 +2302,10 @@ export function registerAcademicRoutes(app: Express): void {
         module: 'Users',
         entityType: target.primaryRole,
         entityId: targetId,
-        entityLabel: `${target.fullName} (${target.email})`,
+        entityLabel: `${target.fullName} (${target.email || target.loginUserId || targetId})`,
         fieldName: 'account',
-        previousValue: `${target.primaryRole}:${target.status}`,
-        newValue: 'deleted',
+        previousValue: `${target.roles.join(',')}:${target.status}`,
+        newValue: hasLinked ? 'soft_deleted_preserved' : 'deleted',
         ipAddress: getClientIp(req),
       });
       res.json({ message: 'User removed.' });
@@ -2194,7 +2331,7 @@ export function registerAcademicRoutes(app: Express): void {
       const settings = await getInstitutionSettings(orgId);
 
       const rawStudent = await queryOne<Record<string, unknown>>(
-        `SELECT u.id, u.full_name, u.email,
+        `SELECT u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id,
                 COALESCE(NULLIF(u.mobile, ''), NULLIF(sp.guardian_phone, ''), NULLIF(sp.father_mobile, ''), '') as mobile,
                 u.status, u.created_at,
                 sp.*, c.name as class_name, c.code as class_code, sec.name as section_name,
@@ -2204,7 +2341,7 @@ export function registerAcademicRoutes(app: Express): void {
          LEFT JOIN classes c ON c.id = sp.class_id
          LEFT JOIN sections sec ON sec.id = sp.section_id
          LEFT JOIN academic_sessions ses ON ses.id = sp.session_id
-         WHERE u.id = ? AND u.organization_id = ?`,
+         WHERE u.id = ? AND u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0`,
         [studentUserId, orgId]
       );
 
@@ -2215,7 +2352,7 @@ export function registerAcademicRoutes(app: Express): void {
 
       const student = sanitizeStudentRecordForRole(rawStudent, req.user!.primaryRole, settings.fieldPermissions);
 
-      const canViewStudentAudit = [...ORG_ADMIN_ROLES, 'academic_admin'].includes(req.user!.primaryRole);
+      const canViewStudentAudit = hasRole(req.user, ...ORG_ADMIN_ROLES, 'academic_admin');
 
       const [organization, guardians, enrollments, promotions, results, assignments, payments, dues, auditHistory] =
         await Promise.all([
@@ -2299,6 +2436,8 @@ export function registerAcademicRoutes(app: Express): void {
             : Promise.resolve([]),
         ]);
 
+      const hideFinancials = hasRole(req.user, 'teacher') && !hasRole(req.user, 'org_owner', 'org_admin', 'academic_admin', 'accountant');
+
       res.json({
         organization: organization || null,
         student,
@@ -2307,8 +2446,8 @@ export function registerAcademicRoutes(app: Express): void {
         promotions,
         results,
         assignments,
-        payments: req.user!.primaryRole === 'teacher' ? [] : payments,
-        dues: req.user!.primaryRole === 'teacher' ? [] : dues,
+        payments: hideFinancials ? [] : payments,
+        dues: hideFinancials ? [] : dues,
         auditHistory: canViewStudentAudit ? auditHistory : [],
       });
     } catch (err) {
@@ -3393,7 +3532,10 @@ export function registerAcademicRoutes(app: Express): void {
         res.json({ notices: [] });
         return;
       }
-      const role = req.user!.primaryRole;
+      const isAdminOrAccountant = hasRole(req.user, 'org_owner', 'org_admin', 'academic_admin', 'accountant');
+      const isTeacher = hasRole(req.user, 'teacher');
+      const isStudent = hasRole(req.user, 'student');
+      const isGuardian = hasRole(req.user, 'guardian');
       const notices = await queryAll(
         `SELECT n.*, u.full_name as author_name, c.name as class_name
          FROM notices n
@@ -3401,14 +3543,14 @@ export function registerAcademicRoutes(app: Express): void {
          LEFT JOIN classes c ON c.id = n.target_class_id
          WHERE n.organization_id = ?
            AND (
-             ? IN ('org_owner', 'org_admin', 'academic_admin', 'accountant')
+             ? = 1
              OR n.target_audience = 'all'
-             OR (? = 'teacher' AND n.target_audience = 'teachers')
-             OR (? = 'student' AND n.target_audience IN ('students', 'class'))
-             OR (? = 'guardian' AND n.target_audience = 'guardians')
+             OR (? = 1 AND n.target_audience = 'teachers')
+             OR (? = 1 AND n.target_audience IN ('students', 'class'))
+             OR (? = 1 AND n.target_audience = 'guardians')
            )
          ORDER BY n.id DESC`,
-        [orgId, role, role, role, role]
+        [orgId, isAdminOrAccountant ? 1 : 0, isTeacher ? 1 : 0, isStudent ? 1 : 0, isGuardian ? 1 : 0]
       );
       res.json({ notices });
     } catch (err) {
@@ -3470,7 +3612,7 @@ export function registerAcademicRoutes(app: Express): void {
       let actWhere = 'WHERE organization_id = ?';
       const actParams: Array<string | number> = [orgId];
 
-      if (req.user!.primaryRole === 'academic_admin') {
+      if (!ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r)) && hasRole(req.user, 'academic_admin')) {
         auditWhere += " AND module IN ('Academic', 'Examination', 'Result', 'Promotion', 'Student', 'Branding')";
       }
 

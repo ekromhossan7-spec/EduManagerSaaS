@@ -14,15 +14,19 @@ import {
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
+  Mail,
   Megaphone,
   Palette,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   Trash2,
   Upload,
   UserCog,
+  UserMinus,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -42,6 +46,7 @@ import { BRAND_COLOR_PRESETS } from '../lib/uiRegistry.ts';
 import type {
   ActivityLogRecord,
   AuditLogRecord,
+  InstitutionAdminEmailRecord,
   OrganizationRecord,
   PlatformUserRecord,
   RoleName,
@@ -207,6 +212,11 @@ export function SuperAdminDashboard() {
   const [bulkStatus, setBulkStatus] = useState<'' | 'active' | 'inactive'>('');
   const [bulkReason, setBulkReason] = useState('');
   const [bulkRoleSaving, setBulkRoleSaving] = useState(false);
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [removeRolesTargetIds, setRemoveRolesTargetIds] = useState<number[]>([]);
+  const [removeRoleChoice, setRemoveRoleChoice] = useState<string>('all');
+  const [removeRoleReason, setRemoveRoleReason] = useState('');
+  const [removeRoleModalOpen, setRemoveRoleModalOpen] = useState(false);
   const [quickRoleTarget, setQuickRoleTarget] = useState<PlatformUserRecord | null>(null);
   const [quickRoleForm, setQuickRoleForm] = useState({
     role: 'teacher' as RoleName,
@@ -214,6 +224,27 @@ export function SuperAdminDashboard() {
     status: '' as '' | 'active' | 'inactive',
     reason: '',
   });
+
+  // Institution-Specific Admin Email & Bulk org_admin Assignment
+  const [usersSectionView, setUsersSectionView] = useState<'directory' | 'admin_emails'>('directory');
+  const [instAdminEmails, setInstAdminEmails] = useState<InstitutionAdminEmailRecord[]>([]);
+  const [instEmailDrafts, setInstEmailDrafts] = useState<Record<number, string>>({});
+  const [instAdminLoading, setInstAdminLoading] = useState(false);
+  const [instAdminSavingOrgId, setInstAdminSavingOrgId] = useState<number | null>(null);
+  const [instAdminSearch, setInstAdminSearch] = useState('');
+  const [instAdminStatusFilter, setInstAdminStatusFilter] = useState('all');
+  const [selectedAdminEmailOrgIds, setSelectedAdminEmailOrgIds] = useState<number[]>([]);
+  const [assignAdminConfirmOrgs, setAssignAdminConfirmOrgs] = useState<InstitutionAdminEmailRecord[]>([]);
+  const [assignAdminReason, setAssignAdminReason] = useState('');
+  const [assignAdminSaving, setAssignAdminSaving] = useState(false);
+  const [assignAdminResultSummary, setAssignAdminResultSummary] = useState<{
+    message: string;
+    assigned: number;
+    skippedAlreadyAssigned: number;
+    userNotFound: number;
+    notConfigured: number;
+    results: Array<{ organizationId: number; organizationName: string; email: string; outcome: string; userName?: string }>;
+  } | null>(null);
 
   // Subscription Modals
   const [assignSubTarget, setAssignSubTarget] = useState<SubscriptionRecord | null>(null);
@@ -324,9 +355,38 @@ export function SuperAdminDashboard() {
     }
   }, [addToast, studentStatOrgFilter, studentStatDateFrom, studentStatDateTo]);
 
+  const loadInstAdminEmails = useCallback(async () => {
+    setInstAdminLoading(true);
+    try {
+      const res = await apiFetch<{ items: InstitutionAdminEmailRecord[] }>('/api/super-admin/institution-admin-emails');
+      const items = res.items || [];
+      setInstAdminEmails(items);
+      setInstEmailDrafts((prev) => {
+        const next: Record<number, string> = {};
+        for (const item of items) {
+          next[item.organization_id] = item.designated_admin_email || '';
+        }
+        return { ...next, ...prev };
+      });
+      setSelectedAdminEmailOrgIds((prev) =>
+        prev.filter((orgId) => items.some((i) => i.organization_id === orgId))
+      );
+    } catch (err) {
+      addToast('error', 'Failed to load institution admin emails', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setInstAdminLoading(false);
+    }
+  }, [addToast]);
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (activeTab === 'users') {
+      loadInstAdminEmails();
+    }
+  }, [activeTab, loadInstAdminEmails]);
 
   useEffect(() => {
     if (activeTab === 'overview') {
@@ -373,16 +433,32 @@ export function SuperAdminDashboard() {
     const matchesQ =
       !q ||
       u.full_name.toLowerCase().includes(q) ||
-      u.email.toLowerCase().includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
+      (u.login_user_id || '').toLowerCase().includes(q) ||
       (u.mobile || '').toLowerCase().includes(q) ||
       (u.organization_name || '').toLowerCase().includes(q);
-    const matchesRole = userRoleFilter === 'all' || u.role === userRoleFilter;
+    const matchesRole =
+      userRoleFilter === 'all' ||
+      (u.roles && u.roles.length > 0 ? u.roles.includes(userRoleFilter as RoleName) : u.role === userRoleFilter);
     const matchesOrg =
       userOrgFilter === 'all' ||
       userOrgFilter === 'all_users' ||
       (userOrgFilter === 'platform' ? !u.organization_id : String(u.organization_id) === userOrgFilter);
     const matchesStatus = userStatusFilter === 'all' || u.status === userStatusFilter;
     return matchesQ && matchesRole && matchesOrg && matchesStatus;
+  });
+
+  const filteredInstAdminEmails = instAdminEmails.filter((item) => {
+    const matchesStatus = instAdminStatusFilter === 'all' || item.assignment_status === instAdminStatusFilter;
+    const q = instAdminSearch.toLowerCase().trim();
+    const matchesSearch =
+      !q ||
+      item.organization_name.toLowerCase().includes(q) ||
+      item.organization_code.toLowerCase().includes(q) ||
+      (item.numeric_code || '').toLowerCase().includes(q) ||
+      (item.designated_admin_email || '').toLowerCase().includes(q) ||
+      (item.matched_user_name || '').toLowerCase().includes(q);
+    return matchesStatus && matchesSearch;
   });
 
   const selectableFilteredUsers = filteredUsers.filter((u) => u.id !== currentUser?.id);
@@ -681,14 +757,134 @@ export function SuperAdminDashboard() {
     if (!deleteUserTarget) return;
     setSaving(true);
     try {
-      await apiFetch(`/api/super-admin/users/${deleteUserTarget.id}`, { method: 'DELETE' });
-      addToast('success', 'User deleted', `${deleteUserTarget.full_name} removed.`);
+      const res = await apiFetch<{ message?: string }>(`/api/super-admin/users/${deleteUserTarget.id}`, {
+        method: 'DELETE',
+      });
+      addToast('success', 'User removed', res.message || `${deleteUserTarget.full_name} removed.`);
       setDeleteUserTarget(null);
-      await loadAll();
+      await Promise.all([loadAll(), loadInstAdminEmails()]);
     } catch (err) {
       addToast('error', 'Delete failed', err instanceof ApiError ? err.message : undefined);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleBulkDeleteUsers = async () => {
+    if (selectedUserIds.length === 0) return;
+    setSaving(true);
+    try {
+      const res = await apiFetch<{ message: string }>('/api/super-admin/users/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ userIds: selectedUserIds }),
+      });
+      addToast('success', 'Users deleted', res.message);
+      setSelectedUserIds([]);
+      setBulkDeleteConfirmOpen(false);
+      await Promise.all([loadAll(), loadInstAdminEmails()]);
+    } catch (err) {
+      addToast('error', 'Bulk delete failed', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openRemoveRolesModal = (targetIds: number[]) => {
+    setRemoveRolesTargetIds(targetIds);
+    setRemoveRoleChoice('all');
+    setRemoveRoleReason('');
+    setRemoveRoleModalOpen(true);
+  };
+
+  const handleConfirmRemoveRoles = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (removeRolesTargetIds.length === 0) return;
+    setBulkRoleSaving(true);
+    try {
+      const res = await apiFetch<{ message: string }>('/api/super-admin/users/remove-roles', {
+        method: 'POST',
+        body: JSON.stringify({
+          userIds: removeRolesTargetIds,
+          roleName: removeRoleChoice === 'all' ? undefined : removeRoleChoice,
+          reason: removeRoleReason.trim() || undefined,
+        }),
+      });
+      addToast('success', 'Roles updated', res.message);
+      setRemoveRoleModalOpen(false);
+      setRemoveRolesTargetIds([]);
+      setSelectedUserIds([]);
+      await Promise.all([loadAll(), loadInstAdminEmails()]);
+    } catch (err) {
+      addToast('error', 'Role removal failed', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setBulkRoleSaving(false);
+    }
+  };
+
+  const handleSaveInstAdminEmail = async (orgId: number) => {
+    setInstAdminSavingOrgId(orgId);
+    try {
+      const res = await apiFetch<{ item: InstitutionAdminEmailRecord | null; message: string }>(
+        `/api/super-admin/institution-admin-emails/${orgId}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ email: (instEmailDrafts[orgId] || '').trim() }),
+        }
+      );
+      if (res.item) {
+        setInstAdminEmails((prev) => prev.map((it) => (it.organization_id === orgId ? res.item! : it)));
+        setInstEmailDrafts((prev) => ({ ...prev, [orgId]: res.item!.designated_admin_email || '' }));
+      } else {
+        await loadInstAdminEmails();
+      }
+      addToast('success', 'Saved Admin Email', res.message);
+    } catch (err) {
+      addToast('error', 'Could not save email', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setInstAdminSavingOrgId(null);
+    }
+  };
+
+  const handleOpenAssignInstAdmins = (targets: InstitutionAdminEmailRecord[]) => {
+    if (targets.length === 0) {
+      addToast('error', 'No institutions selected', 'Select at least one institution first.');
+      return;
+    }
+    setAssignAdminReason('');
+    setAssignAdminConfirmOrgs(targets);
+  };
+
+  const handleConfirmAssignInstAdmins = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (assignAdminConfirmOrgs.length === 0) return;
+    setAssignAdminSaving(true);
+    try {
+      const res = await apiFetch<{
+        items: InstitutionAdminEmailRecord[];
+        results: Array<{ organizationId: number; organizationName: string; email: string; outcome: string; userName?: string }>;
+        summary: { assigned: number; skippedAlreadyAssigned: number; userNotFound: number; notConfigured: number };
+        message: string;
+      }>('/api/super-admin/institution-admin-emails/bulk-assign', {
+        method: 'POST',
+        body: JSON.stringify({
+          organizationIds: assignAdminConfirmOrgs.map((o) => o.organization_id),
+          reason: assignAdminReason.trim() || undefined,
+        }),
+      });
+      setInstAdminEmails(res.items || []);
+      setAssignAdminResultSummary({
+        message: res.message,
+        ...res.summary,
+        results: res.results || [],
+      });
+      setAssignAdminConfirmOrgs([]);
+      setSelectedAdminEmailOrgIds([]);
+      addToast('success', 'Role Assignment Processed', res.message);
+      await loadAll();
+    } catch (err) {
+      addToast('error', 'Assignment failed', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setAssignAdminSaving(false);
     }
   };
 
@@ -714,7 +910,7 @@ export function SuperAdminDashboard() {
       setSelectedUserIds([]);
       setBulkReason('');
       setBulkStatus('');
-      await loadAll();
+      await Promise.all([loadAll(), loadInstAdminEmails()]);
     } catch (err) {
       addToast('error', 'Bulk role update failed', err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -752,7 +948,7 @@ export function SuperAdminDashboard() {
       });
       addToast('success', 'Role assigned', res.message);
       setQuickRoleTarget(null);
-      await loadAll();
+      await Promise.all([loadAll(), loadInstAdminEmails()]);
     } catch (err) {
       addToast('error', 'Role update failed', err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -998,11 +1194,16 @@ export function SuperAdminDashboard() {
     },
     {
       key: 'name',
-      header: 'User Name & Email',
+      header: 'User Name & Login',
       render: (r) => (
         <div>
           <p className="font-medium text-slate-900">{r.full_name}</p>
-          <p className="text-xs text-slate-500">{r.email}</p>
+          <p className="text-xs text-slate-500">
+            {r.email || (r.login_user_id ? `Login ID: ${r.login_user_id}` : 'No email linked')}
+          </p>
+          {r.email && r.login_user_id && (
+            <p className="text-[11px] font-mono text-blue-700">Login ID: {r.login_user_id}</p>
+          )}
           {userOrgFilter === 'all_users' && (
             <p className="text-[11px] text-slate-400 mt-0.5">
               {r.organization_name ? `${r.organization_name} (${r.organization_code})` : 'Platform Global'}
@@ -1018,8 +1219,34 @@ export function SuperAdminDashboard() {
     },
     {
       key: 'role',
-      header: 'Assigned Role',
-      render: (r) => <span className="text-xs font-medium text-slate-800">{r.role_display}</span>,
+      header: 'Assigned Roles',
+      render: (r) => {
+        const displayRoles =
+          r.role_displays && r.role_displays.length > 0
+            ? r.role_displays
+            : r.role_display && r.role_display !== 'Unassigned'
+              ? [r.role_display]
+              : [];
+        if (displayRoles.length === 0) {
+          return (
+            <span className="inline-flex px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
+              Unassigned
+            </span>
+          );
+        }
+        return (
+          <div className="flex flex-wrap gap-1">
+            {displayRoles.map((label, idx) => (
+              <span
+                key={`${r.id}-role-${idx}`}
+                className="inline-flex px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-800 border border-slate-200 whitespace-nowrap"
+              >
+                {label}
+              </span>
+            ))}
+          </div>
+        );
+      },
     },
     {
       key: 'status',
@@ -1051,15 +1278,27 @@ export function SuperAdminDashboard() {
       render: (r) => (
         <div className="inline-flex items-center justify-end gap-1">
           {r.id !== currentUser?.id && (
-            <button
-              type="button"
-              onClick={() => openQuickRoleModal(r)}
-              title="Assign / update role"
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors whitespace-nowrap"
-            >
-              <UserCog className="w-3.5 h-3.5" />
-              <span>Role</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => openQuickRoleModal(r)}
+                title="Assign / update role"
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors whitespace-nowrap"
+              >
+                <UserCog className="w-3.5 h-3.5" />
+                <span>Role</span>
+              </button>
+              {((r.roles && r.roles.length > 0) || Boolean(r.role)) && (
+                <button
+                  type="button"
+                  onClick={() => openRemoveRolesModal([r.id])}
+                  title="Remove role from user"
+                  className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 rounded transition-colors"
+                >
+                  <UserMinus className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -1525,21 +1764,52 @@ export function SuperAdminDashboard() {
         </div>
       ) : activeTab === 'users' ? (
         <div className="space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl font-semibold text-slate-900">Platform Users &amp; Role Control</h1>
               <p className="text-sm text-slate-500 mt-1">
-                {userOrgFilter === 'all'
-                  ? 'Select an institution below or browse all academic users to manage directories and bulk role assignments.'
-                  : userOrgFilter === 'all_users'
-                    ? 'Viewing all platform and institutional academic users. Select one or multiple accounts to assign or update roles.'
-                    : userOrgFilter === 'platform'
-                      ? 'Viewing platform-level Super Admin accounts.'
-                      : `Showing users belonging strictly to ${selectedUserInstitution?.name || 'selected institution'}.`}
+                {usersSectionView === 'admin_emails'
+                  ? 'Manage institution-specific designated admin emails and bulk assign the Institution Admin role safely within each institution.'
+                  : userOrgFilter === 'all'
+                    ? 'Select an institution below or browse all academic users to manage directories and bulk role assignments.'
+                    : userOrgFilter === 'all_users'
+                      ? 'Viewing all platform and institutional academic users. Select one or multiple accounts to assign, remove roles, or delete.'
+                      : userOrgFilter === 'platform'
+                        ? 'Viewing platform-level Super Admin accounts.'
+                        : `Showing users belonging strictly to ${selectedUserInstitution?.name || 'selected institution'}.`}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {userOrgFilter !== 'all' && (
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setUsersSectionView('directory')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    usersSectionView === 'directory'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>User Directory &amp; Roles</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUsersSectionView('admin_emails');
+                    loadInstAdminEmails();
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    usersSectionView === 'admin_emails'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Institution Admin Emails</span>
+                </button>
+              </div>
+              {usersSectionView === 'directory' && userOrgFilter !== 'all' && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1555,30 +1825,286 @@ export function SuperAdminDashboard() {
                   <span>All Institutions</span>
                 </button>
               )}
-              <select
-                value={userOrgFilter ?? 'all'}
-                onChange={(e) => {
-                  setUserOrgFilter(e.target.value);
-                  setUserSearch('');
-                  setUserRoleFilter('all');
-                  setUserStatusFilter('all');
-                  setSelectedUserIds([]);
-                }}
-                className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
-              >
-                <option value="all">Institution Directory Cards</option>
-                <option value="all_users">All Academic &amp; Platform Users</option>
-                <option value="platform">Platform Global (Super Admins)</option>
-                {organizations.map((org) => (
-                  <option key={org.id} value={String(org.id)}>
-                    {org.name} ({org.code})
-                  </option>
-                ))}
-              </select>
+              {usersSectionView === 'directory' && (
+                <select
+                  value={userOrgFilter ?? 'all'}
+                  onChange={(e) => {
+                    setUserOrgFilter(e.target.value);
+                    setUserSearch('');
+                    setUserRoleFilter('all');
+                    setUserStatusFilter('all');
+                    setSelectedUserIds([]);
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                >
+                  <option value="all">Institution Directory Cards</option>
+                  <option value="all_users">All Academic &amp; Platform Users</option>
+                  <option value="platform">Platform Global (Super Admins)</option>
+                  {organizations.map((org) => (
+                    <option key={org.id} value={String(org.id)}>
+                      {org.name} ({org.code})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
-          {userOrgFilter === 'all' ? (
+          {usersSectionView === 'admin_emails' ? (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <input
+                    type="text"
+                    value={instAdminSearch}
+                    onChange={(e) => setInstAdminSearch(e.target.value)}
+                    placeholder="Search institution, code, designated email, or user..."
+                    className="w-full sm:w-72 px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                  />
+                  <select
+                    value={instAdminStatusFilter}
+                    onChange={(e) => setInstAdminStatusFilter(e.target.value)}
+                    className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700"
+                  >
+                    <option value="all">All Assignment Statuses</option>
+                    <option value="ready_to_assign">Ready to Assign</option>
+                    <option value="already_assigned">Already Assigned</option>
+                    <option value="user_not_found">User Not Found</option>
+                    <option value="not_configured">Not Configured</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={loadInstAdminEmails}
+                    disabled={instAdminLoading}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${instAdminLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh Status</span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const readyIds = filteredInstAdminEmails
+                        .filter((i) => i.assignment_status === 'ready_to_assign')
+                        .map((i) => i.organization_id);
+                      setSelectedAdminEmailOrgIds(readyIds);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap"
+                  >
+                    Select Ready (
+                    {filteredInstAdminEmails.filter((i) => i.assignment_status === 'ready_to_assign').length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedAdminEmailOrgIds.length === 0 || assignAdminSaving}
+                    onClick={() => {
+                      const targets = instAdminEmails.filter((i) =>
+                        selectedAdminEmailOrgIds.includes(i.organization_id)
+                      );
+                      handleOpenAssignInstAdmins(targets);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Assign Institution Admin Role ({selectedAdminEmailOrgIds.length})</span>
+                  </button>
+                </div>
+              </div>
+
+              {assignAdminResultSummary && (
+                <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-4 text-xs space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold text-slate-900">{assignAdminResultSummary.message}</p>
+                    <button
+                      type="button"
+                      onClick={() => setAssignAdminResultSummary(null)}
+                      className="text-slate-500 hover:text-slate-900"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-3 font-mono text-[11px]">
+                    <span className="text-emerald-700 font-semibold">
+                      Assigned: {assignAdminResultSummary.assigned}
+                    </span>
+                    <span className="text-slate-600">
+                      Skipped (Already Assigned): {assignAdminResultSummary.skippedAlreadyAssigned}
+                    </span>
+                    <span className="text-red-700">
+                      User Not Found: {assignAdminResultSummary.userNotFound}
+                    </span>
+                    <span className="text-slate-500">
+                      Not Configured: {assignAdminResultSummary.notConfigured}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700">
+                        <th className="px-3 py-2.5 w-10 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible institutions"
+                            checked={
+                              filteredInstAdminEmails.length > 0 &&
+                              filteredInstAdminEmails.every((i) =>
+                                selectedAdminEmailOrgIds.includes(i.organization_id)
+                              )
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedAdminEmailOrgIds(
+                                  filteredInstAdminEmails.map((i) => i.organization_id)
+                                );
+                              } else {
+                                setSelectedAdminEmailOrgIds([]);
+                              }
+                            }}
+                            className="w-4 h-4 rounded border-slate-300 text-blue-700 cursor-pointer"
+                          />
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold">Institution Name</th>
+                        <th className="px-3 py-2.5 font-semibold">Designated Admin Email (Unique)</th>
+                        <th className="px-3 py-2.5 font-semibold">Matched Institution User</th>
+                        <th className="px-3 py-2.5 font-semibold">Status</th>
+                        <th className="px-3 py-2.5 font-semibold">Target Role</th>
+                        <th className="px-3 py-2.5 text-right font-semibold">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {instAdminLoading ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                            Loading institution admin email configurations...
+                          </td>
+                        </tr>
+                      ) : filteredInstAdminEmails.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                            No matching institutions found.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredInstAdminEmails.map((item) => {
+                          const draftEmail = instEmailDrafts[item.organization_id] ?? item.designated_admin_email ?? '';
+                          const isDirty = draftEmail.trim().toLowerCase() !== (item.designated_admin_email || '').toLowerCase();
+                          const statusBadge =
+                            item.assignment_status === 'ready_to_assign'
+                              ? { label: 'Ready to Assign', cls: 'bg-blue-50 text-blue-800 border-blue-200' }
+                              : item.assignment_status === 'already_assigned'
+                                ? { label: 'Already Assigned', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                                : item.assignment_status === 'user_not_found'
+                                  ? { label: 'User Not Found', cls: 'bg-red-50 text-red-700 border-red-200' }
+                                  : { label: 'Not Configured', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+
+                          return (
+                            <tr key={item.organization_id} className="hover:bg-slate-50/70">
+                              <td className="px-3 py-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${item.organization_name}`}
+                                  checked={selectedAdminEmailOrgIds.includes(item.organization_id)}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedAdminEmailOrgIds((prev) => [...prev, item.organization_id]);
+                                    } else {
+                                      setSelectedAdminEmailOrgIds((prev) =>
+                                        prev.filter((id) => id !== item.organization_id)
+                                      );
+                                    }
+                                  }}
+                                  className="w-4 h-4 rounded border-slate-300 text-blue-700 cursor-pointer"
+                                />
+                              </td>
+                              <td className="px-3 py-3">
+                                <p className="font-medium text-slate-900">{item.organization_name}</p>
+                                <p className="text-[11px] font-mono text-slate-500">
+                                  {item.organization_code}
+                                  {item.numeric_code ? ` · ID ${item.numeric_code}` : ''}
+                                </p>
+                              </td>
+                              <td className="px-3 py-3">
+                                <div className="flex items-center gap-1.5 max-w-xs">
+                                  <input
+                                    type="email"
+                                    value={draftEmail}
+                                    onChange={(e) =>
+                                      setInstEmailDrafts((prev) => ({
+                                        ...prev,
+                                        [item.organization_id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="admin@institution.edu"
+                                    className="flex-1 min-w-[180px] px-2.5 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={instAdminSavingOrgId === item.organization_id || (!isDirty && Boolean(item.designated_admin_email))}
+                                    onClick={() => handleSaveInstAdminEmail(item.organization_id)}
+                                    className="px-2.5 py-1 text-xs font-medium rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 disabled:opacity-50 whitespace-nowrap"
+                                  >
+                                    {instAdminSavingOrgId === item.organization_id ? 'Saving...' : 'Save'}
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="px-3 py-3">
+                                {item.matched_user_id ? (
+                                  <div>
+                                    <p className="font-medium text-slate-900">{item.matched_user_name}</p>
+                                    <p className="text-[11px] text-slate-500">
+                                      Roles:{' '}
+                                      {item.current_role_displays.length > 0
+                                        ? item.current_role_displays.join(', ')
+                                        : 'Unassigned'}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">
+                                    {item.designated_admin_email
+                                      ? 'No matching account in this institution'
+                                      : 'Enter designated email'}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-3">
+                                <span
+                                  className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${statusBadge.cls}`}
+                                >
+                                  {statusBadge.label}
+                                </span>
+                              </td>
+                              <td className="px-3 py-3">
+                                <span className="font-mono text-[11px] font-medium text-slate-700">
+                                  Institution Admin (org_admin)
+                                </span>
+                              </td>
+                              <td className="px-3 py-3 text-right">
+                                <button
+                                  type="button"
+                                  disabled={item.assignment_status !== 'ready_to_assign'}
+                                  onClick={() => handleOpenAssignInstAdmins([item])}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 disabled:opacity-40 whitespace-nowrap"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                  <span>Assign</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          ) : userOrgFilter === 'all' ? (
             <div className="space-y-4">
               <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <input
@@ -1736,16 +2262,34 @@ export function SuperAdminDashboard() {
                     <div className="flex items-center gap-2">
                       <UserCog className="w-4 h-4 text-blue-700" />
                       <span className="text-xs font-semibold text-slate-900">
-                        Bulk &amp; Individual Role Control — {selectedUserIds.length} user(s) selected
+                        Bulk &amp; Individual User Control — {selectedUserIds.length} user(s) selected
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedUserIds([])}
-                      className="text-xs font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
-                    >
-                      Clear selection
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openRemoveRolesModal(selectedUserIds)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md cursor-pointer"
+                      >
+                        <UserMinus className="w-3.5 h-3.5" />
+                        <span>Remove Roles ({selectedUserIds.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkDeleteConfirmOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete Selected ({selectedUserIds.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUserIds([])}
+                        className="text-xs font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer ml-1"
+                      >
+                        Clear selection
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
@@ -1826,7 +2370,7 @@ export function SuperAdminDashboard() {
                 loading={loading}
                 searchValue={userSearch}
                 onSearchChange={setUserSearch}
-                searchPlaceholder="Search users by name, email, or mobile..."
+                searchPlaceholder="Search users by name, email, Login ID, or mobile..."
                 filters={
                   <>
                     <select
@@ -2865,10 +3409,12 @@ export function SuperAdminDashboard() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Email Address</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {userForm.role === 'student' ? 'Email Address (Optional for Students)' : 'Email Address'}
+              </label>
               <input
                 type="email"
-                required
+                required={userForm.role !== 'student'}
                 value={userForm.email}
                 onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
@@ -3269,11 +3815,152 @@ export function SuperAdminDashboard() {
         onClose={() => setDeleteUserTarget(null)}
         onConfirm={handleDeleteUser}
         title="Delete User"
-        message={`Delete ${deleteUserTarget?.full_name}?`}
-        confirmLabel="Delete User"
+        message={`Remove ${deleteUserTarget?.full_name}? Accounts with linked academic, exam, or financial records preserve historical records safely; unlinked accounts are permanently deleted.`}
+        confirmLabel="Remove User"
         destructive
         loading={saving}
       />
+
+      <ConfirmDialog
+        open={bulkDeleteConfirmOpen}
+        onClose={() => setBulkDeleteConfirmOpen(false)}
+        onConfirm={handleBulkDeleteUsers}
+        title="Delete Selected Users"
+        message={`Remove ${selectedUserIds.length} selected user(s)? Accounts with linked student, examination, or financial history preserve academic records cleanly.`}
+        confirmLabel={`Remove ${selectedUserIds.length} User(s)`}
+        destructive
+        loading={saving}
+      />
+
+      {/* Remove Roles Modal */}
+      <Modal
+        open={removeRoleModalOpen}
+        onClose={() => setRemoveRoleModalOpen(false)}
+        title={`Remove Role(s) — ${removeRolesTargetIds.length} User(s)`}
+        maxWidth="sm"
+      >
+        <form onSubmit={handleConfirmRemoveRoles} className="space-y-4">
+          <p className="text-xs text-slate-600">
+            Select a specific role to revoke or remove all assigned roles. Users with zero remaining roles are automatically blocked from signing in until reassigned.
+          </p>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Role to Remove</label>
+            <select
+              value={removeRoleChoice}
+              onChange={(e) => setRemoveRoleChoice(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+            >
+              <option value="all">Remove All Assigned Roles</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.name}>
+                  Remove only: {r.display_name} ({r.name})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Audit Reason (Optional)</label>
+            <input
+              type="text"
+              value={removeRoleReason}
+              onChange={(e) => setRemoveRoleReason(e.target.value)}
+              placeholder="e.g. Role revoked by governance admin"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setRemoveRoleModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={bulkRoleSaving}
+              className="px-4 py-2 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 rounded-md disabled:opacity-60"
+            >
+              {bulkRoleSaving ? 'Removing...' : 'Confirm Role Removal'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Confirm Bulk Assign Institution Admin Role Modal */}
+      <Modal
+        open={assignAdminConfirmOrgs.length > 0}
+        onClose={() => setAssignAdminConfirmOrgs([])}
+        title={`Confirm Institution Admin Role Assignment (${assignAdminConfirmOrgs.length})`}
+        maxWidth="lg"
+      >
+        <form onSubmit={handleConfirmAssignInstAdmins} className="space-y-4">
+          <p className="text-xs text-slate-600">
+            The <strong>Institution Admin (org_admin)</strong> role will be assigned additively to matched users strictly within each selected institution. Existing user roles and Super Admin platform boundaries remain unchanged.
+          </p>
+          <div className="border border-slate-200 rounded-md max-h-60 overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-100 border-b border-slate-200">
+                <tr>
+                  <th className="px-3 py-2">Institution</th>
+                  <th className="px-3 py-2">Designated Email</th>
+                  <th className="px-3 py-2">Matched User</th>
+                  <th className="px-3 py-2">Current Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {assignAdminConfirmOrgs.map((org) => (
+                  <tr key={org.organization_id}>
+                    <td className="px-3 py-2 font-medium text-slate-900">{org.organization_name}</td>
+                    <td className="px-3 py-2 font-mono text-slate-700">
+                      {org.designated_admin_email || 'Not configured'}
+                    </td>
+                    <td className="px-3 py-2 text-slate-700">
+                      {org.matched_user_name ? (
+                        <span>
+                          {org.matched_user_name}{' '}
+                          <span className="text-[11px] text-slate-500">
+                            ({org.current_role_displays.join(', ') || 'Unassigned'})
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-red-600">No match in institution</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[11px]">{org.assignment_status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Audit Note (Optional)</label>
+            <input
+              type="text"
+              value={assignAdminReason}
+              onChange={(e) => setAssignAdminReason(e.target.value)}
+              placeholder="e.g. Initial institution admin onboarding"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setAssignAdminConfirmOrgs([])}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={assignAdminSaving}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-60"
+            >
+              {assignAdminSaving ? 'Assigning...' : 'Confirm & Assign Institution Admin'}
+            </button>
+          </div>
+        </form>
+      </Modal>
       <BulkImportModal
         open={orgBulkOpen}
         onClose={() => setOrgBulkOpen(false)}
